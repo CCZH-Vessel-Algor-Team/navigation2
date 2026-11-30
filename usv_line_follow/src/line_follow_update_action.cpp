@@ -11,10 +11,11 @@
 #include "geometry_msgs/msg/pose_stamped.hpp"
 #include "geometry_msgs/msg/quaternion.hpp"
 #include "geometry_msgs/msg/twist.hpp"
-#include "nav2_behavior_tree/plugins/action/line_follow_geometry.hpp"
+#include "usv_line_follow/line_follow_geometry.hpp"
 #include "nav2_msgs/action/compute_path_to_pose.hpp"
 #include "nav2_msgs/action/smooth_path.hpp"
-#include "nav2_msgs/srv/is_path_valid.hpp"
+#include "nav2_costmap_2d/cost_values.hpp"
+#include "nav2_costmap_2d/costmap_subscriber.hpp"
 #include "nav2_util/robot_utils.hpp"
 #include "nav_msgs/msg/path.hpp"
 #include "rclcpp/parameter_client.hpp"
@@ -26,7 +27,7 @@
 #include "tf2/utils.h"
 #include "tf2_ros/buffer.h"
 
-namespace nav2_behavior_tree
+namespace usv_line_follow
 {
 namespace
 {
@@ -35,7 +36,6 @@ constexpr int kAvoiding = 1;
 constexpr int kWaiting = 2;
 constexpr int kManual = 3;
 constexpr int kDetourIdle = 0;
-constexpr int kDetourMeasure = 1;
 constexpr int kDetourPlanGoal = 2;
 constexpr int kDetourPlanResult = 3;
 constexpr int kDetourSmoothGoal = 4;
@@ -269,7 +269,14 @@ private:
     node_->get_parameter("line_follow_manual_mode_topic", manual_topic_);
     declareTunables();
     refreshTunables();
-    client_ = node_->create_client<nav2_msgs::srv::IsPathValid>("is_path_valid");
+    std::string costmap_topic = "global_costmap/costmap_raw";
+    if (!node_->has_parameter("line_follow.costmap_topic")) {
+      node_->declare_parameter<std::string>("line_follow.costmap_topic", costmap_topic);
+    }
+    node_->get_parameter("line_follow.costmap_topic", costmap_topic);
+    costmap_topic_ = costmap_topic;
+    costmap_sub_ = std::make_shared<nav2_costmap_2d::CostmapSubscriber>(
+      rclcpp::Node::WeakPtr(node_), costmap_topic);
     planner_client_ = rclcpp_action::create_client<PlanAction>(node_, "compute_path_to_pose");
     smoother_client_ = rclcpp_action::create_client<SmoothAction>(node_, "smooth_path");
     manual_client_ = node_->create_client<std_srvs::srv::SetBool>("control/request_manual");
@@ -288,6 +295,11 @@ private:
       "line_follow/history_path", latched);
     history_path_.header.frame_id = global_frame_;
     initialized_ = true;
+    RCLCPP_INFO(
+      node_->get_logger(),
+      "Line-follow clock use_sim_time=%s now=%.3f",
+      node_->get_parameter("use_sim_time").as_bool() ? "true" : "false",
+      node_->now().seconds());
   }
 
   void resetRuntime()
@@ -456,6 +468,53 @@ private:
     emit(event);
   }
 
+  struct WindowSample
+  {
+    bool ready{false};
+    std::vector<int> blocked;
+  };
+
+  WindowSample sampleWindow(double from_along, double horizon_m)
+  {
+    WindowSample sample;
+    // client_node_ is not in the navigator executor. spin_some only drains
+    // callbacks already queued for this node and returns immediately.
+    rclcpp::spin_some(node_);
+    std::shared_ptr<nav2_costmap_2d::Costmap2D> costmap;
+    try {
+      costmap = costmap_sub_->getCostmap();
+    } catch (const std::exception &) {
+      if (!costmap_warned_) {
+        costmap_warned_ = true;
+        RCLCPP_WARN(
+          node_->get_logger(),
+          "Line-follow costmap '%s' is not available yet. Blockage sampling is skipped.",
+          costmap_topic_.c_str());
+      }
+      return sample;
+    }
+    sample.ready = true;
+    const double end = std::min(
+      polylineLength(line_), from_along + std::max(0.0, horizon_m));
+    int index = 0;
+    for (double along = from_along; along <= end + 1e-3; along += 5.0) {
+      const auto point = pointAt(line_, along);
+      unsigned int mx = 0;
+      unsigned int my = 0;
+      bool blocked = true;
+      if (costmap->worldToMap(point.x, point.y, mx, my)) {
+        const auto cost = costmap->getCost(mx, my);
+        blocked = cost == nav2_costmap_2d::LETHAL_OBSTACLE ||
+          cost == nav2_costmap_2d::INSCRIBED_INFLATED_OBSTACLE;
+      }
+      if (blocked) {
+        sample.blocked.push_back(index);
+      }
+      ++index;
+    }
+    return sample;
+  }
+
   int sampleBlockage(const LineProjection & progress, double lookahead)
   {
     const auto now = node_->now();
@@ -464,40 +523,16 @@ private:
     }
     last_check_ = now;
     have_check_ = true;
-    if (!client_->service_is_ready()) {
-      block_ahead_ = lookahead;
-      return 0;
-    }
-    auto request = std::make_shared<nav2_msgs::srv::IsPathValid::Request>();
-    request->path = toPath(
-      sliceDense(line_, progress.along, 5.0), global_frame_, now);
-    if (request->path.poses.size() > 2) {
-      const double keep = progress.along + lookahead;
-      nav_msgs::msg::Path trimmed;
-      trimmed.header = request->path.header;
-      for (const auto & pose : request->path.poses) {
-        const auto projected = projectWindow(
-          line_, pose.pose.position.x, pose.pose.position.y, progress.along, 1.0, lookahead + 5.0);
-        if (projected.valid && projected.along <= keep + 1.0) {
-          trimmed.poses.push_back(pose);
-        }
-      }
-      if (trimmed.poses.size() >= 2) {
-        request->path = trimmed;
-      }
-    }
-    auto future = client_->async_send_request(request);
-    if (rclcpp::spin_until_future_complete(node_, future, std::chrono::milliseconds(200)) !=
-      rclcpp::FutureReturnCode::SUCCESS)
-    {
+    const auto sample = sampleWindow(progress.along, lookahead);
+    if (!sample.ready) {
       return -1;
     }
-    const auto response = future.get();
     block_ahead_ = lookahead;
-    if (!response->is_valid && !response->invalid_pose_indices.empty()) {
-      block_ahead_ = std::max(0, response->invalid_pose_indices.front()) * 5.0;
+    if (!sample.blocked.empty()) {
+      block_ahead_ = std::max(0, sample.blocked.front()) * 5.0;
+      return 1;
     }
-    return response->is_valid ? 0 : 1;
+    return 0;
   }
 
   void declareTunables()
@@ -847,31 +882,25 @@ private:
       if ((now - last_attempt_).seconds() < period) {
         return;
       }
-      if (!client_->service_is_ready() || !planner_client_->action_server_is_ready()) {
+      if (!planner_client_->action_server_is_ready()) {
         return;
       }
-      sendMeasure(progress, lookahead);
-      return;
-    }
-    if (detour_phase_ == kDetourMeasure) {
-      if (!ready(measure_future_)) {
+      const auto sample = sampleWindow(progress.along, std::max(lookahead, 200.0));
+      if (!sample.ready) {
         return;
       }
-      const auto response = measure_future_.get();
       const double length = polylineLength(line_);
-      // A clear scan, or a failure that does not name a cell, must not move
-      // the goal. Treating the far end of the window as blocked sent the
-      // boat to a later leg; a goal kept 25 m ahead never finished the detour.
-      if (!response || response->is_valid || response->invalid_pose_indices.empty()) {
-        detour_phase_ = kDetourIdle;
+      // A clear scan must not move the goal. Treating the far end of the
+      // window as blocked sent the boat to a later leg.
+      if (sample.blocked.empty()) {
         last_attempt_ = now;
         detour_pending_ = !have_detour_;
         return;
       }
+      measure_from_ = progress.along;
       const double cluster_end = firstClusterEnd(
-        measure_from_, response->invalid_pose_indices, 5.0, 12.0, 20.0);
+        measure_from_, sample.blocked, 5.0, 12.0, 20.0);
       if (cluster_end < 0.0) {
-        detour_phase_ = kDetourIdle;
         last_attempt_ = now;
         detour_pending_ = !have_detour_;
         return;
@@ -895,9 +924,9 @@ private:
       } else {
         same_fail_ = 0;
       }
+      const double previous_rejoin = rejoin_along_;
       rejoin_along_ = candidate;
       if (same_fail_ >= 3) {
-        detour_phase_ = kDetourIdle;
         last_attempt_ = now;
         detour_pending_ = !have_detour_;
         if (same_fail_ == 3) {
@@ -906,6 +935,18 @@ private:
             "Rejoin at %.1f m is still unreachable. Holding the last feasible detour.",
             rejoin_along_);
         }
+        return;
+      }
+      // A feasible detour stays in force while the same obstacle is still
+      // ahead. Replanning every scan replaced a 600-pose path before the
+      // boat could follow it.
+      if (have_detour_ &&
+        previous_rejoin > progress.along + 20.0 &&
+        std::abs(candidate - previous_rejoin) < 20.0)
+      {
+        rejoin_along_ = previous_rejoin;
+        last_attempt_ = now;
+        detour_pending_ = false;
         return;
       }
       sendPlan(now);
@@ -966,25 +1007,6 @@ private:
       }
       acceptDetour(wrapped.result->path, now, "smoothed detour");
     }
-  }
-
-  void sendMeasure(const LineProjection & progress, double lookahead)
-  {
-    const double horizon = std::min(
-      polylineLength(line_), progress.along + std::max(lookahead, 200.0));
-    std::vector<LinePoint> samples;
-    measure_from_ = progress.along;
-    for (double along = progress.along; along <= horizon + 1e-3; along += 5.0) {
-      samples.push_back(pointAt(line_, along));
-    }
-    if (samples.size() < 2) {
-      samples.push_back(pointAt(line_, horizon));
-    }
-    auto request = std::make_shared<nav2_msgs::srv::IsPathValid::Request>();
-    request->path = toPath(samples, global_frame_, node_->now());
-    measure_future_ = std::move(client_->async_send_request(request).future);
-    detour_phase_ = kDetourMeasure;
-    phase_start_ = node_->now();
   }
 
   void sendPlan(const rclcpp::Time & now)
@@ -1096,10 +1118,11 @@ private:
   bool initialized_{false};
   rclcpp::Node::SharedPtr node_;
   std::shared_ptr<tf2_ros::Buffer> tf_;
-  rclcpp::Client<nav2_msgs::srv::IsPathValid>::SharedPtr client_;
+  std::shared_ptr<nav2_costmap_2d::CostmapSubscriber> costmap_sub_;
+  std::string costmap_topic_;
+  bool costmap_warned_{false};
   rclcpp_action::Client<PlanAction>::SharedPtr planner_client_;
   rclcpp_action::Client<SmoothAction>::SharedPtr smoother_client_;
-  std::future<rclcpp::Client<nav2_msgs::srv::IsPathValid>::SharedResponse> measure_future_;
   std::shared_future<rclcpp_action::ClientGoalHandle<PlanAction>::SharedPtr> plan_goal_future_;
   std::shared_future<rclcpp_action::ClientGoalHandle<PlanAction>::WrappedResult> plan_result_future_;
   std::shared_future<rclcpp_action::ClientGoalHandle<SmoothAction>::SharedPtr> smooth_goal_future_;
@@ -1244,12 +1267,12 @@ private:
   rclcpp::Publisher<geometry_msgs::msg::Twist>::SharedPtr pub_;
 };
 
-}  // namespace nav2_behavior_tree
+}  // namespace usv_line_follow
 
 #include "behaviortree_cpp_v3/bt_factory.h"
 BT_REGISTER_NODES(factory)
 {
-  factory.registerNodeType<nav2_behavior_tree::LineFollowUpdate>("LineFollowUpdate");
-  factory.registerNodeType<nav2_behavior_tree::LineFollowFlag>("LineFollowFlag");
-  factory.registerNodeType<nav2_behavior_tree::LineFollowHold>("LineFollowHold");
+  factory.registerNodeType<usv_line_follow::LineFollowUpdate>("LineFollowUpdate");
+  factory.registerNodeType<usv_line_follow::LineFollowFlag>("LineFollowFlag");
+  factory.registerNodeType<usv_line_follow::LineFollowHold>("LineFollowHold");
 }

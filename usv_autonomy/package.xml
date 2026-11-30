@@ -5,7 +5,7 @@
   <maintainer email="dev@usv.local">USV team</maintainer><license>Apache-2.0</license>
   <buildtool_depend>ament_python</buildtool_depend>
   <exec_depend>rclpy</exec_depend><exec_depend>usv_interfaces</exec_depend>
-  <exec_depend>nav2_msgs</exec_depend><exec_depend>nav_msgs</exec_depend>
+  <exec_depend>nav2_msgs</exec_depend><exec_depend>usv_nav_msgs</exec_depend><exec_depend>nav_msgs</exec_depend>
   <exec_depend>std_msgs</exec_depend><exec_depend>std_srvs</exec_depend>
   <exec_depend>sensor_msgs</exec_depend><exec_depend>sensor_msgs_py</exec_depend>
   <exec_depend>nav2_maritime_situation_msgs</exec_depend>

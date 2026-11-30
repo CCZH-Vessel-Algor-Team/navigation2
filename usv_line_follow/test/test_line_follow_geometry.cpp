@@ -1,17 +1,17 @@
 #include <cmath>
 
 #include "gtest/gtest.h"
-#include "nav2_behavior_tree/plugins/action/line_follow_geometry.hpp"
+#include "usv_line_follow/line_follow_geometry.hpp"
 
-using nav2_behavior_tree::LinePoint;
-using nav2_behavior_tree::buildBypass;
-using nav2_behavior_tree::makePolyline;
-using nav2_behavior_tree::selectRejoinAlong;
-using nav2_behavior_tree::projectSegment;
-using nav2_behavior_tree::cornerNearby;
-using nav2_behavior_tree::cornerPassed;
-using nav2_behavior_tree::projectWindow;
-using nav2_behavior_tree::sliceRelaxed;
+using usv_line_follow::LinePoint;
+using usv_line_follow::buildBypass;
+using usv_line_follow::makePolyline;
+using usv_line_follow::selectRejoinAlong;
+using usv_line_follow::projectSegment;
+using usv_line_follow::cornerNearby;
+using usv_line_follow::cornerPassed;
+using usv_line_follow::projectWindow;
+using usv_line_follow::sliceRelaxed;
 
 TEST(LineFollowGeometry, ProjectsOntoTheCurrentLeg)
 {

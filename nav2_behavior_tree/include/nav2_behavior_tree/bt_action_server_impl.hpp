@@ -84,12 +84,21 @@ bool BtActionServer<ActionT>::on_configure()
   std::string client_node_name = action_name_;
   std::replace(client_node_name.begin(), client_node_name.end(), '/', '_');
   // Use suffix '_rclcpp_node' to keep parameter file consistency #1773
+  // use_sim_time is already declared on every node, so the later parameter
+  // copy cannot change it. The BT node must share the navigator clock or
+  // line-follow timeouts and detour retries run on wall time while the boat
+  // moves on /clock.
+  bool use_sim_time = false;
+  if (node->has_parameter("use_sim_time")) {
+    node->get_parameter("use_sim_time", use_sim_time);
+  }
   auto options = rclcpp::NodeOptions().arguments(
     {"--ros-args",
       "-r",
       std::string("__node:=") +
       std::string(node->get_name()) + "_" + client_node_name + "_rclcpp_node",
       "--"});
+  options.append_parameter_override("use_sim_time", rclcpp::ParameterValue(use_sim_time));
 
   // Support for handling the topic-based goal pose from rviz
   client_node_ = std::make_shared<rclcpp::Node>("_", options);

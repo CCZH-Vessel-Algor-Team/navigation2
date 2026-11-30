@@ -9,7 +9,8 @@ from time import monotonic
 import rclpy
 from action_msgs.msg import GoalStatus
 from geometry_msgs.msg import PoseStamped, Quaternion
-from nav2_msgs.action import FollowReferencePath, NavigateToPose, NavigateThroughPoses
+from nav2_msgs.action import NavigateToPose, NavigateThroughPoses
+from usv_nav_msgs.action import FollowReferencePath
 from nav_msgs.msg import Odometry, Path
 from lifecycle_msgs.srv import GetState
 from lifecycle_msgs.msg import State as LifecycleState

@@ -2,10 +2,10 @@
 #include <string>
 
 #include "ament_index_cpp/get_package_share_directory.hpp"
-#include "nav2_bt_navigator/navigators/follow_reference_path.hpp"
+#include "usv_line_follow/follow_reference_path.hpp"
 #include "nav2_util/robot_utils.hpp"
 
-namespace nav2_bt_navigator
+namespace usv_line_follow
 {
 
 bool FollowReferencePathNavigator::configure(
@@ -49,7 +49,7 @@ std::string FollowReferencePathNavigator::getDefaultBTFilepath(
   std::string default_bt_xml_filename;
   auto node = parent_node.lock();
   if (!node->has_parameter("default_follow_reference_path_bt_xml")) {
-    const std::string share = ament_index_cpp::get_package_share_directory("nav2_bt_navigator");
+    const std::string share = ament_index_cpp::get_package_share_directory("usv_line_follow");
     node->declare_parameter<std::string>(
       "default_follow_reference_path_bt_xml",
       share + "/behavior_trees/follow_reference_path.xml");
@@ -213,4 +213,10 @@ std::string FollowReferencePathNavigator::pathSignature(const nav_msgs::msg::Pat
   return stream.str();
 }
 
-}  // namespace nav2_bt_navigator
+}  // namespace usv_line_follow
+
+#include "pluginlib/class_list_macros.hpp"
+
+PLUGINLIB_EXPORT_CLASS(
+  usv_line_follow::FollowReferencePathNavigator,
+  nav2_bt_navigator::NavigatorPlugin)

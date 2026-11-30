@@ -198,7 +198,6 @@ UsvAutonomyPanel::UsvAutonomyPanel(QWidget * parent) : Panel(parent)
   right->addWidget(hold);
   add_management("HOLD", "switch_hold", "switch", "HOLD");
   add_management("应用锚点并进入 HOLD", "apply_hold_anchor", "switch", "HOLD");
-  add_management("测绘", "switch_survey", "switch", "SURVEY");
   suspended_ = new QComboBox;
   suspended_->setObjectName("suspended_task_id");
   suspended_->setEditable(true);
@@ -256,16 +255,14 @@ UsvAutonomyPanel::UsvAutonomyPanel(QWidget * parent) : Panel(parent)
   auto mode_buttons = new QGridLayout(modes);
   mode_buttons->setContentsMargins(4, 4, 4, 4);
   mode_buttons->setSpacing(3);
-  const std::array<QString, 5> mode_names = {
-    "switch_navigation", "switch_hold", "switch_survey", "switch_dock", "switch_undock"};
+  const std::array<QString, 4> mode_names = {"switch_navigation", "switch_hold", "switch_dock", "switch_undock"};
   for (size_t i = 0; i < mode_names.size(); ++i) {
     auto widget = management(mode_names[i]);
     widget->setCheckable(true);
-    mode_buttons->addWidget(widget, 0, static_cast<int>(i));
+    mode_buttons->addWidget(widget, 0, i);
   }
   management("switch_navigation")->setToolTip("切回暂存导航任务并暂停；点击继续后执行剩余航点，保留进度与预算");
   management("switch_hold")->setToolTip("按模式页选择手动锚点或切入时当前位置；切回已有 HOLD 更新锚点并暂停，点击继续后执行");
-  management("switch_survey")->setToolTip("进入测绘循线：驶向固定测线起点后沿参考路径执行，失败/等待超时切入人工接管");
   management("switch_dock")->setToolTip("切换到靠泊模式；后端未实现时返回 501 并保留当前模式");
   management("switch_undock")->setToolTip("切换到离泊模式；后端未实现时返回 501 并保留当前模式");
   common_layout->addWidget(management("pause_task"), 0, 0);
@@ -626,9 +623,8 @@ void UsvAutonomyPanel::render()
     }
     if (name == "reset_fault") {enabled = enabled && !state_.task_id.empty();}
     if (name == "resume_stored") {enabled = enabled && !suspended_->currentText().trimmed().isEmpty();}
-    const std::array<std::pair<QString, std::string>, 5> modes = {{{"switch_navigation", "NAVIGATION"},
-      {"switch_hold", "HOLD"}, {"switch_survey", "SURVEY"},
-      {"switch_dock", "DOCK"}, {"switch_undock", "UNDOCK"}}};
+    const std::array<std::pair<QString, std::string>, 4> modes = {{{"switch_navigation", "NAVIGATION"},
+      {"switch_hold", "HOLD"}, {"switch_dock", "DOCK"}, {"switch_undock", "UNDOCK"}}};
     for (const auto & mode : modes) {
       if (name != mode.first) {continue;}
       const bool selected = fresh() && state_.mode == mode.second && state_.user_intent != "END";

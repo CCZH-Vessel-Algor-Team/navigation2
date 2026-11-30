@@ -15,31 +15,26 @@
 
 ## 新增
 
-- `nav2_msgs/action/FollowReferencePath.action`
-- `nav2_bt_navigator/behavior_trees/follow_reference_path.xml`
-- `nav2_bt_navigator/include/nav2_bt_navigator/navigators/follow_reference_path.hpp`
-- `nav2_bt_navigator/src/navigators/follow_reference_path.cpp`
-- `nav2_behavior_tree/include/nav2_behavior_tree/plugins/action/line_follow_geometry.hpp`
-- `nav2_behavior_tree/plugins/action/line_follow_update_action.cpp`
-- `nav2_behavior_tree/test/plugins/action/test_line_follow_geometry.cpp`（源文件在，测试 `CMakeLists.txt` 未登记）
+- `usv_nav_msgs/`：`FollowReferencePath.action`
+- `usv_line_follow/`：几何、`LineFollowUpdate`、`FollowReferencePathNavigator`、行为树和几何单测
+- `usv_rviz_plugins/`：测绘循线面板
 - `usv_autonomy/usv_autonomy/survey_journal.py`
 - `usv_autonomy/test/test_survey_journal.py`
 
 ## 调整
 
-- `nav2_msgs/CMakeLists.txt`
-- `nav2_behavior_tree/CMakeLists.txt`
-- `nav2_behavior_tree/package.xml`
-- `nav2_behavior_tree/nav2_tree_nodes.xml`
-- `nav2_bt_navigator/CMakeLists.txt`
+- `nav2_behavior_tree/include/nav2_behavior_tree/bt_action_server_impl.hpp`（行为树客户端节点继承 `use_sim_time`）
+- `nav2_bt_navigator/include/nav2_bt_navigator/navigator.hpp`（增加 `NavigatorPlugin`）
 - `nav2_bt_navigator/include/nav2_bt_navigator/bt_navigator.hpp`
-- `nav2_bt_navigator/src/bt_navigator.cpp`
+- `nav2_bt_navigator/src/bt_navigator.cpp`（`extra_plugin_lib_names` 与 `navigator_plugins`）
+- `nav2_bt_navigator/CMakeLists.txt`
+- `nav2_bt_navigator/package.xml`
 - `nav2_colregs_alos_controller/include/nav2_colregs_alos_controller/alos_controller.hpp`
 - `nav2_colregs_alos_controller/src/alos_controller.cpp`
 - `nav2_colregs_bringup/params/nav2_colregs_params_humble_minimal.yaml`
-- `nav2_planner/src/planner_server.cpp`
-- `nav2_rviz_plugins/src/usv_autonomy_panel.cpp`（增加测绘按钮）
 - `usv_autonomy/README.md`
+- `usv_autonomy/package.xml`（依赖 `usv_nav_msgs`）
+- `usv_autonomy/launch/autonomy.launch.py`（加载循线插件）
 - `usv_autonomy/config/autonomy.yaml`（增加 `survey.*`）
 - `usv_autonomy/test/test_contracts.py`
 - `usv_autonomy/usv_autonomy/lifecycle.py`（接受 `SURVEY`）

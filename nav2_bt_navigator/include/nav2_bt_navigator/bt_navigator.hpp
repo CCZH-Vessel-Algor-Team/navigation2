@@ -25,9 +25,10 @@
 #include "tf2_ros/buffer.h"
 #include "tf2_ros/transform_listener.h"
 #include "tf2_ros/create_timer_ros.h"
+#include "pluginlib/class_loader.hpp"
+#include "nav2_bt_navigator/navigator.hpp"
 #include "nav2_bt_navigator/navigators/navigate_to_pose.hpp"
 #include "nav2_bt_navigator/navigators/navigate_through_poses.hpp"
-#include "nav2_bt_navigator/navigators/follow_reference_path.hpp"
 
 namespace nav2_bt_navigator
 {
@@ -89,8 +90,10 @@ protected:
   std::unique_ptr<nav2_bt_navigator::Navigator<nav2_msgs::action::NavigateToPose>> pose_navigator_;
   std::unique_ptr<nav2_bt_navigator::Navigator<nav2_msgs::action::NavigateThroughPoses>>
   poses_navigator_;
-  std::unique_ptr<nav2_bt_navigator::FollowReferencePathNavigator> line_navigator_;
   nav2_bt_navigator::NavigatorMuxer plugin_muxer_;
+  using NavigatorLoader = pluginlib::ClassLoader<nav2_bt_navigator::NavigatorPlugin>;
+  std::unique_ptr<NavigatorLoader> navigator_loader_;
+  std::vector<pluginlib::UniquePtr<nav2_bt_navigator::NavigatorPlugin>> extra_navigators_;
 
   // Odometry smoother object
   std::shared_ptr<nav2_util::OdomSmoother> odom_smoother_;

@@ -24,9 +24,50 @@
 #include "nav2_util/geometry_utils.hpp"
 #include "nav2_util/robot_utils.hpp"
 #include "nav2_behavior_tree/bt_conversions.hpp"
+#include "pluginlib/class_loader.hpp"
 
 namespace nav2_bt_navigator
 {
+
+NavigatorPlugin::~NavigatorPlugin() = default;
+
+namespace
+{
+
+using NavigatorPtr = pluginlib::UniquePtr<nav2_bt_navigator::NavigatorPlugin>;
+
+bool activateNavigators(const std::vector<NavigatorPtr> & navigators)
+{
+  for (const auto & navigator : navigators) {
+    if (!navigator->on_activate()) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool deactivateNavigators(const std::vector<NavigatorPtr> & navigators)
+{
+  for (const auto & navigator : navigators) {
+    if (!navigator->on_deactivate()) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool cleanupNavigators(const std::vector<NavigatorPtr> & navigators)
+{
+  for (const auto & navigator : navigators) {
+    if (!navigator->on_cleanup()) {
+      return false;
+    }
+  }
+  return true;
+}
+
+}  // namespace
+
 
 BtNavigator::BtNavigator(rclcpp::NodeOptions options)
 : nav2_util::LifecycleNode("bt_navigator", "",
@@ -53,7 +94,6 @@ BtNavigator::BtNavigator(rclcpp::NodeOptions options)
     "nav2_goal_updated_condition_bt_node",
     "nav2_globally_updated_goal_condition_bt_node",
     "nav2_is_path_valid_condition_bt_node",
-    "nav2_line_follow_bt_node",
     "nav2_reinitialize_global_localization_service_bt_node",
     "nav2_rate_controller_bt_node",
     "nav2_distance_controller_bt_node",
@@ -120,12 +160,18 @@ BtNavigator::on_configure(const rclcpp_lifecycle::State & /*state*/)
   transform_tolerance_ = get_parameter("transform_tolerance").as_double();
   odom_topic_ = get_parameter("odom_topic").as_string();
 
-  // Libraries to pull plugins (BT Nodes) from
+  // Libraries to pull plugins (BT Nodes) from. extra_plugin_lib_names appends
+  // project BT nodes without replacing the official default list.
   auto plugin_lib_names = get_parameter("plugin_lib_names").as_string_array();
+  std::vector<std::string> extra_plugin_libs;
+  declare_parameter_if_not_declared(
+    this, "extra_plugin_lib_names", rclcpp::ParameterValue(extra_plugin_libs));
+  extra_plugin_libs = get_parameter("extra_plugin_lib_names").as_string_array();
+  plugin_lib_names.insert(
+    plugin_lib_names.end(), extra_plugin_libs.begin(), extra_plugin_libs.end());
 
   pose_navigator_ = std::make_unique<nav2_bt_navigator::NavigateToPoseNavigator>();
   poses_navigator_ = std::make_unique<nav2_bt_navigator::NavigateThroughPosesNavigator>();
-  line_navigator_ = std::make_unique<nav2_bt_navigator::FollowReferencePathNavigator>();
 
   nav2_bt_navigator::FeedbackUtils feedback_utils;
   feedback_utils.tf = tf_;
@@ -148,10 +194,32 @@ BtNavigator::on_configure(const rclcpp_lifecycle::State & /*state*/)
     return nav2_util::CallbackReturn::FAILURE;
   }
 
-  if (!line_navigator_->on_configure(
-      shared_from_this(), plugin_lib_names, feedback_utils, &plugin_muxer_, odom_smoother_))
-  {
-    return nav2_util::CallbackReturn::FAILURE;
+  std::vector<std::string> navigator_plugins;
+  declare_parameter_if_not_declared(
+    this, "navigator_plugins", rclcpp::ParameterValue(navigator_plugins));
+  navigator_plugins = get_parameter("navigator_plugins").as_string_array();
+  extra_navigators_.clear();
+  navigator_loader_.reset();
+  if (!navigator_plugins.empty()) {
+    navigator_loader_ = std::make_unique<pluginlib::ClassLoader<nav2_bt_navigator::NavigatorPlugin>>(
+      "nav2_bt_navigator", "nav2_bt_navigator::NavigatorPlugin");
+    for (const auto & navigator_type : navigator_plugins) {
+      try {
+        RCLCPP_INFO(get_logger(), "Loading navigator plugin %s", navigator_type.c_str());
+        auto navigator = navigator_loader_->createUniqueInstance(navigator_type);
+        if (!navigator->on_configure(
+            shared_from_this(), plugin_lib_names, feedback_utils, &plugin_muxer_, odom_smoother_))
+        {
+          return nav2_util::CallbackReturn::FAILURE;
+        }
+        extra_navigators_.push_back(std::move(navigator));
+      } catch (const pluginlib::PluginlibException & ex) {
+        RCLCPP_ERROR(
+          get_logger(), "Failed to load navigator plugin %s: %s",
+          navigator_type.c_str(), ex.what());
+        return nav2_util::CallbackReturn::FAILURE;
+      }
+    }
   }
 
   return nav2_util::CallbackReturn::SUCCESS;
@@ -163,7 +231,7 @@ BtNavigator::on_activate(const rclcpp_lifecycle::State & /*state*/)
   RCLCPP_INFO(get_logger(), "Activating");
 
   if (!poses_navigator_->on_activate() || !pose_navigator_->on_activate() ||
-    !line_navigator_->on_activate())
+    !activateNavigators(extra_navigators_))
   {
     return nav2_util::CallbackReturn::FAILURE;
   }
@@ -180,7 +248,7 @@ BtNavigator::on_deactivate(const rclcpp_lifecycle::State & /*state*/)
   RCLCPP_INFO(get_logger(), "Deactivating");
 
   if (!poses_navigator_->on_deactivate() || !pose_navigator_->on_deactivate() ||
-    !line_navigator_->on_deactivate())
+    !deactivateNavigators(extra_navigators_))
   {
     return nav2_util::CallbackReturn::FAILURE;
   }
@@ -201,14 +269,15 @@ BtNavigator::on_cleanup(const rclcpp_lifecycle::State & /*state*/)
   tf_.reset();
 
   if (!poses_navigator_->on_cleanup() || !pose_navigator_->on_cleanup() ||
-    !line_navigator_->on_cleanup())
+    !cleanupNavigators(extra_navigators_))
   {
     return nav2_util::CallbackReturn::FAILURE;
   }
 
+  extra_navigators_.clear();
+  navigator_loader_.reset();
   poses_navigator_.reset();
   pose_navigator_.reset();
-  line_navigator_.reset();
 
   RCLCPP_INFO(get_logger(), "Completed Cleaning up");
   return nav2_util::CallbackReturn::SUCCESS;

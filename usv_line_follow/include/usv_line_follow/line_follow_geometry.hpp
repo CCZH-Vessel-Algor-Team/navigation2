@@ -1,5 +1,5 @@
-#ifndef NAV2_BEHAVIOR_TREE__PLUGINS__ACTION__LINE_FOLLOW_GEOMETRY_HPP_
-#define NAV2_BEHAVIOR_TREE__PLUGINS__ACTION__LINE_FOLLOW_GEOMETRY_HPP_
+#ifndef USV_LINE_FOLLOW__LINE_FOLLOW_GEOMETRY_HPP_
+#define USV_LINE_FOLLOW__LINE_FOLLOW_GEOMETRY_HPP_
 
 #include <algorithm>
 #include <cmath>
@@ -7,7 +7,7 @@
 #include <utility>
 #include <vector>
 
-namespace nav2_behavior_tree
+namespace usv_line_follow
 {
 
 struct LinePoint
@@ -516,6 +516,6 @@ inline double firstClusterEnd(
   return end;
 }
 
-}  // namespace nav2_behavior_tree
+}  // namespace usv_line_follow
 
-#endif  // NAV2_BEHAVIOR_TREE__PLUGINS__ACTION__LINE_FOLLOW_GEOMETRY_HPP_
+#endif  // USV_LINE_FOLLOW__LINE_FOLLOW_GEOMETRY_HPP_

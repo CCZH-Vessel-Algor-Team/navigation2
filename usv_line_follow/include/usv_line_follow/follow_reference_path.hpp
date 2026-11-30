@@ -1,24 +1,24 @@
-#ifndef NAV2_BT_NAVIGATOR__NAVIGATORS__FOLLOW_REFERENCE_PATH_HPP_
-#define NAV2_BT_NAVIGATOR__NAVIGATORS__FOLLOW_REFERENCE_PATH_HPP_
+#ifndef USV_LINE_FOLLOW__FOLLOW_REFERENCE_PATH_HPP_
+#define USV_LINE_FOLLOW__FOLLOW_REFERENCE_PATH_HPP_
 
 #include <memory>
 #include <string>
 
 #include "nav2_bt_navigator/navigator.hpp"
-#include "nav2_msgs/action/follow_reference_path.hpp"
+#include "usv_nav_msgs/action/follow_reference_path.hpp"
 #include "nav2_util/odometry_utils.hpp"
 #include "nav_msgs/msg/path.hpp"
 #include "rclcpp_lifecycle/lifecycle_publisher.hpp"
 #include "std_msgs/msg/string.hpp"
 
-namespace nav2_bt_navigator
+namespace usv_line_follow
 {
 
 class FollowReferencePathNavigator
-  : public nav2_bt_navigator::Navigator<nav2_msgs::action::FollowReferencePath>
+  : public nav2_bt_navigator::Navigator<usv_nav_msgs::action::FollowReferencePath>
 {
 public:
-  using ActionT = nav2_msgs::action::FollowReferencePath;
+  using ActionT = usv_nav_msgs::action::FollowReferencePath;
 
   FollowReferencePathNavigator()
   : Navigator() {}
@@ -55,6 +55,6 @@ protected:
   std::string active_signature_;
 };
 
-}  // namespace nav2_bt_navigator
+}  // namespace usv_line_follow
 
-#endif  // NAV2_BT_NAVIGATOR__NAVIGATORS__FOLLOW_REFERENCE_PATH_HPP_
+#endif  // USV_LINE_FOLLOW__FOLLOW_REFERENCE_PATH_HPP_

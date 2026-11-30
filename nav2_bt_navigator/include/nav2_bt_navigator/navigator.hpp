@@ -107,11 +107,32 @@ protected:
 };
 
 /**
+ * @class NavigatorPlugin
+ * @brief Non-template lifecycle used to load navigators from other packages.
+ * Official navigators stay constructed in BtNavigator. Additional navigators
+ * are created from the navigator_plugins parameter.
+ */
+class NavigatorPlugin
+{
+public:
+  virtual ~NavigatorPlugin();
+  virtual bool on_configure(
+    rclcpp_lifecycle::LifecycleNode::WeakPtr parent_node,
+    const std::vector<std::string> & plugin_lib_names,
+    const FeedbackUtils & feedback_utils,
+    NavigatorMuxer * plugin_muxer,
+    std::shared_ptr<nav2_util::OdomSmoother> odom_smoother) = 0;
+  virtual bool on_activate() = 0;
+  virtual bool on_deactivate() = 0;
+  virtual bool on_cleanup() = 0;
+};
+
+/**
  * @class Navigator
  * @brief Navigator interface that acts as a base class for all BT-based Navigator action's plugins
  */
 template<class ActionT>
-class Navigator
+class Navigator : public NavigatorPlugin
 {
 public:
   using Ptr = std::shared_ptr<nav2_bt_navigator::Navigator<ActionT>>;
@@ -144,7 +165,7 @@ public:
     const std::vector<std::string> & plugin_lib_names,
     const FeedbackUtils & feedback_utils,
     nav2_bt_navigator::NavigatorMuxer * plugin_muxer,
-    std::shared_ptr<nav2_util::OdomSmoother> odom_smoother)
+    std::shared_ptr<nav2_util::OdomSmoother> odom_smoother) override
   {
     auto node = parent_node.lock();
     logger_ = node->get_logger();
@@ -184,7 +205,7 @@ public:
    * @brief Activation of the navigator's backend BT and actions
    * @return bool If successful
    */
-  bool on_activate()
+  bool on_activate() override
   {
     bool ok = true;
 
@@ -199,7 +220,7 @@ public:
    * @brief Deactivation of the navigator's backend BT and actions
    * @return bool If successful
    */
-  bool on_deactivate()
+  bool on_deactivate() override
   {
     bool ok = true;
     if (!bt_action_server_->on_deactivate()) {
@@ -213,7 +234,7 @@ public:
    * @brief Cleanup a navigator
    * @return bool If successful
    */
-  bool on_cleanup()
+  bool on_cleanup() override
   {
     bool ok = true;
     if (!bt_action_server_->on_cleanup()) {

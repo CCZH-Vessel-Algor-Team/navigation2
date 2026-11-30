@@ -1,0 +1,7 @@
+<library path="usv_rviz_plugins">
+  <class name="usv_rviz_plugins/USV Survey"
+         type="usv_rviz_plugins::SurveyPanel"
+         base_class_type="rviz_common::Panel">
+    <description>Switch the USV autonomy task into reference-line survey.</description>
+  </class>
+</library>
