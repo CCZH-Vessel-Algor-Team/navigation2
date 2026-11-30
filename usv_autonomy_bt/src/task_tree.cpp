@@ -49,6 +49,7 @@ public:
         s.phase == "SUSPENDED" || s.phase == "FAULT" || s.phase == "TRANSITIONING";
     } else if (kind == "navigation") {value = s.mode == "NAVIGATION";}
     else if (kind == "hold") {value = s.mode == "HOLD";}
+    else if (kind == "survey") {value = s.mode == "SURVEY";}
     else if (kind == "hold_done") {value = s.hold_duration_done;}
     else if (kind == "dock") {value = s.mode == "DOCK";}
     else if (kind == "undock") {value = s.mode == "UNDOCK";}

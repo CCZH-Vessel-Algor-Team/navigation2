@@ -241,10 +241,12 @@ class Coordinator:
             mode = spec['mode']
             if mode in ('DOCK', 'UNDOCK', 'BERTHING'):
                 return False, 501, 'docking executor unavailable'
-            if mode not in ('NAVIGATION', 'HOLD'):
+            if mode not in ('NAVIGATION', 'HOLD', 'SURVEY'):
                 return False, 400, 'unsupported mode'
             if mode == 'NAVIGATION' and not spec.get('goals'):
                 return False, 400, 'empty goals'
+            if mode == 'SURVEY' and not spec.get('goals') and not spec.get('survey'):
+                return False, 400, 'survey requires goals or survey geometry'
             if task_id in self.tasks:
                 return False, 409, 'task ID already exists; use resume_task or a new ID'
             task = dict(id=task_id, spec=copy.deepcopy(spec), intent='RUN', state='READY',

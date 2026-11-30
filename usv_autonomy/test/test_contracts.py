@@ -117,6 +117,23 @@ def test_unavailable_mode_does_not_destroy_active_context(lifecycle):
     assert c.execution == old and c.epoch == epoch and c.permitted
 
 
+def test_survey_mode_accepted_with_geometry(lifecycle):
+    c, _, _ = lifecycle
+    # Quiesce the fixture NAVIGATION execution before mode switch.
+    c.stop()
+    acknowledge_stop(c)
+    c.tick()
+    ok, code, _ = c.manage(
+        'start', 'survey-1',
+        {'mode': 'SURVEY', 'goals': [], 'hold': {}, 'survey': {'leg_length_m': 300.0}},
+        'survey-start')
+    assert ok and code == 202
+    assert c.task['spec']['mode'] == 'SURVEY'
+    bad, bad_code, _ = c.manage(
+        'start', 'survey-bad', {'mode': 'SURVEY', 'goals': []}, 'survey-bad')
+    assert not bad and bad_code == 400
+
+
 @pytest.mark.parametrize('late_register', [False, True])
 @pytest.mark.parametrize('key', ['compute_path_to_pose:unsent', 'follow_path:unsent'])
 def test_proven_unsent_registration_cannot_leak_or_reappear(lifecycle, late_register, key):

@@ -93,6 +93,11 @@ ros2 service call /usv_1/autonomy/manage usv_interfaces/srv/ManageMission \
 - `reset_fault`: only succeeds after all execution/gate/producer evidence is
   quiet. It does not replenish budgets or resolve uncertain persistence.
 - DOCK/UNDOCK/BERTHING requests return 501 before disturbing the active task.
+- `SURVEY` runs FollowReferencePath lawnmower surveying (default geometry from
+  `survey.*` parameters, or `goals` as an explicit reference path). Wait timeout /
+  stuck / `MANUAL_HANDOVER` latches `maritime_handover` so `MaritimeManualTakeover`
+  preempts the survey branch. Events append to
+  `~/.ros/survey_journals/<run_id>.jsonl` with a `*_summary.json` skip summary.
 
 An independent child Action GetResult watcher continues collecting terminal
 results after BT halt, using exact UUID and execution/attempt/epoch identities.

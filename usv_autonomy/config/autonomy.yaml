@@ -42,6 +42,18 @@
     handover_timeout: 5.0
     handover_retry_interval: 5.0
     manual_takeover_modes: [MANUAL, SIM_MANUAL]
+    survey.leg_length_m: 300.0
+    survey.lane_spacing_m: 50.0
+    survey.leg_count: 3
+    survey.start_x: 0.0
+    survey.start_y: 0.0
+    survey.desired_speed: 1.0
+    survey.blockage_policy: 0
+    survey.wait_timeout_sec: 45.0
+    survey.cross_track_tolerance: 8.0
+    survey.approach_enabled: true
+    survey.approach_start_tol_m: 5.0
+    survey.journal_root: ~/.ros/survey_journals
     dcpa_improvement: 10.0
     release_dcpa: 40.0
     wait_risk: 2
