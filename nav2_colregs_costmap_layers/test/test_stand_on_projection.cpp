@@ -6,6 +6,7 @@
 #include "nav2_colregs_costmap_layers/ts_projection_layer.hpp"
 #include "nav2_util/lifecycle_node.hpp"
 #include "tf2_ros/buffer.h"
+#include "usv_interfaces/msg/maritime_rule_decision.hpp"
 
 using nav2_colregs_msgs::msg::TrackedShipList;
 using usv_interfaces::msg::MaritimeRuleDecision;
@@ -85,12 +86,12 @@ protected:
   rclcpp::Publisher<MaritimeRuleDecision>::SharedPtr policy;
 };
 
-TEST_F(StandOnProjectionTest, suppresses_only_a_fresh_valid_single_target_policy)
+TEST_F(StandOnProjectionTest, public_occupancy_is_preserved_for_every_maritime_policy)
 {
   publish(false);
   EXPECT_EQ(cost(), nav2_costmap_2d::LETHAL_OBSTACLE);
   publish(true);
-  EXPECT_EQ(cost(), nav2_costmap_2d::FREE_SPACE);
+  EXPECT_EQ(cost(), nav2_costmap_2d::LETHAL_OBSTACLE);
   publish(false);
   EXPECT_EQ(cost(), nav2_costmap_2d::LETHAL_OBSTACLE);
   publish(true, false);
@@ -99,12 +100,13 @@ TEST_F(StandOnProjectionTest, suppresses_only_a_fresh_valid_single_target_policy
   EXPECT_EQ(cost(), nav2_costmap_2d::LETHAL_OBSTACLE);
   publish(true, true, false, true);
   EXPECT_EQ(cost(), nav2_costmap_2d::LETHAL_OBSTACLE);
+  EXPECT_EQ(map->getCostmap()->getCost(20, 20), nav2_costmap_2d::LETHAL_OBSTACLE);
 }
 
-TEST_F(StandOnProjectionTest, stale_policy_restores_target_projection)
+TEST_F(StandOnProjectionTest, stale_policy_cannot_remove_a_target)
 {
   publish(true);
-  EXPECT_EQ(cost(), nav2_costmap_2d::FREE_SPACE);
+  EXPECT_EQ(cost(), nav2_costmap_2d::LETHAL_OBSTACLE);
   spinFor(1.1);
   map->updateMap(0., 0., 0.);
   EXPECT_EQ(cost(), nav2_costmap_2d::LETHAL_OBSTACLE);

@@ -34,6 +34,8 @@
     encounter_end_time: 5.0
     encounter_release_range: 40.0
     planner_switch_settle_time: 0.5
+    # Maximum wall age when capturing an already-approved route on stand-on entry.
+    stand_on_path_max_age: 10.0
     maritime_wait_tcpa: 30.0
     maritime_wait_dcpa: 20.0
     maritime_critical_range: 10.0

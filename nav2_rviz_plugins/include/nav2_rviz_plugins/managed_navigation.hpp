@@ -34,6 +34,7 @@ private:
   rclcpp::Node::SharedPtr node_;
   rclcpp::Client<Service>::SharedPtr client_;
   rclcpp::Subscription<usv_interfaces::msg::AutonomyState>::SharedPtr subscription_;
+  rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr draft_goal_publisher_;
   std::shared_future<Service::Response::SharedPtr> future_;
   usv_interfaces::msg::AutonomyState state_;
   QTimer timer_;

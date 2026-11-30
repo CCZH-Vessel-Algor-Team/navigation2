@@ -11,12 +11,15 @@
 #include "nav2_rviz_plugins/usv_autonomy_panel.hpp"
 #include "pluginlib/class_loader.hpp"
 #include "nav2_rviz_plugins/goal_common.hpp"
+#include "nav2_rviz_plugins/managed_navigation.hpp"
 
 using Panel = rviz_common::Panel;
 using Manage = usv_interfaces::srv::ManageMission;
 using Reset = usv_interfaces::srv::ResetSafetyLatch;
 using SetBool = std_srvs::srv::SetBool;
 using State = usv_interfaces::msg::AutonomyState;
+using Preview = visualization_msgs::msg::MarkerArray;
+using Marker = visualization_msgs::msg::Marker;
 
 namespace
 {
@@ -66,6 +69,9 @@ protected:
     state.waypoint_index = 1; state.waypoint_count = 3;
     state_publisher = peer->create_publisher<State>("autonomy/state", 10);
     goal_publisher = peer->create_publisher<geometry_msgs::msg::PoseStamped>("autonomy/goal_pose", 10);
+    preview_sub = peer->create_subscription<Preview>("autonomy/draft_route",
+      rclcpp::QoS(1).transient_local(),
+      [this](Preview::ConstSharedPtr message) {previews.push_back(*message);});
     QObject::connect(&publish, &QTimer::timeout, [this]() {state_publisher->publish(state);});
     QObject::connect(&spin, &QTimer::timeout, [this]() {rclcpp::spin_some(peer);});
     publish.start(40); spin.start(10);
@@ -82,7 +88,8 @@ protected:
   {
     publish.stop(); spin.stop(); panel.reset(); loader.reset();
     for (auto & service : tests) {service.reset();}
-    manager.reset(); reset.reset(); state_publisher.reset(); goal_publisher.reset(); peer.reset();
+    manager.reset(); reset.reset(); state_publisher.reset(); goal_publisher.reset();
+    preview_sub.reset(); peer.reset();
   }
   template<typename T> T * widget(const char * name) {return panel->findChild<T *>(name);}
   void click(const char * name)
@@ -101,6 +108,14 @@ protected:
     click(name);
     ASSERT_TRUE(waitFor([&]() {return requests.size() == count && widget<QPushButton>("pause_task")->isEnabled();}));
   }
+  const Marker * previewMarker(const std::string & ns, int id = 0)
+  {
+    if (previews.empty()) {return nullptr;}
+    for (const auto & marker : previews.back().markers) {
+      if (marker.action == Marker::ADD && marker.ns == ns && marker.id == id) {return &marker;}
+    }
+    return nullptr;
+  }
   std::string ns;
   rclcpp::Node::SharedPtr peer;
   rclcpp::Service<Manage>::SharedPtr manager;
@@ -108,6 +123,8 @@ protected:
   std::array<rclcpp::Service<SetBool>::SharedPtr, 4> tests;
   rclcpp::Publisher<State>::SharedPtr state_publisher;
   rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr goal_publisher;
+  rclcpp::Subscription<Preview>::SharedPtr preview_sub;
+  std::vector<Preview> previews;
   State state;
   QTimer publish, spin;
   std::unique_ptr<pluginlib::ClassLoader<Panel>> loader;
@@ -144,6 +161,108 @@ TEST_F(PanelContract, MapGoalUsesManagedIdentityAndDoesNotDoubleSubmit)
   EXPECT_TRUE(widget<QLabel>("management_response")->text().contains("202"));
   EXPECT_LE(panel->minimumSizeHint().height(), 500);
   EXPECT_LE(panel->minimumSizeHint().width(), 400);
+}
+
+TEST_F(PanelContract, DraftWaypointsShowNumberedRouteAndHeadingsWithoutStartingInHold)
+{
+  state.mode = "HOLD";
+  ASSERT_TRUE(waitFor([&]() {return widget<QPushButton>("switch_hold")->isChecked();}));
+  geometry_msgs::msg::PoseStamped goal;
+  goal.header.frame_id = "map"; goal.pose.orientation.w = 1.;
+  for (int index = 0; index < 3; ++index) {
+    goal.pose.position.x = 10. + 20. * index;
+    goal.pose.position.y = 20. + 20. * index;
+    goal.pose.orientation.z = index == 1 ? std::sqrt(.5) : 0.;
+    goal.pose.orientation.w = index == 1 ? std::sqrt(.5) : 1.;
+    goal_publisher->publish(goal);
+    ASSERT_TRUE(waitFor([&]() {return widget<QTableWidget>("waypoints")->rowCount() == index + 1;}));
+  }
+  ASSERT_TRUE(waitFor([&]() {
+    auto line = previewMarker("draft_route");
+    return line && line->points.size() == 3;
+  }));
+  EXPECT_EQ(previews.back().markers.front().action, Marker::DELETEALL);
+  auto line = previewMarker("draft_route");
+  ASSERT_NE(line, nullptr);
+  EXPECT_EQ(line->header.frame_id, "map");
+  EXPECT_EQ(line->header.stamp.sec, 0);
+  EXPECT_EQ(line->type, Marker::LINE_STRIP);
+  EXPECT_DOUBLE_EQ(line->points[0].x, 10.);
+  EXPECT_DOUBLE_EQ(line->points[1].x, 30.);
+  EXPECT_DOUBLE_EQ(line->points[2].x, 50.);
+  ASSERT_NE(previewMarker("draft_points"), nullptr);
+  EXPECT_EQ(previewMarker("draft_points")->points.size(), 3u);
+  for (int index = 0; index < 3; ++index) {
+    ASSERT_NE(previewMarker("draft_labels", index), nullptr);
+    EXPECT_EQ(previewMarker("draft_labels", index)->text, std::to_string(index + 1));
+    ASSERT_NE(previewMarker("draft_headings", index), nullptr);
+  }
+  EXPECT_NEAR(previewMarker("draft_headings", 1)->pose.orientation.z, std::sqrt(.5), 1.e-6);
+  widget<QCheckBox>("loop_execution")->setChecked(true);
+  ASSERT_TRUE(waitFor([&]() {
+    auto route = previewMarker("draft_route");
+    return route && route->points.size() == 4;
+  }));
+  line = previewMarker("draft_route");
+  EXPECT_DOUBLE_EQ(line->points.front().x, line->points.back().x);
+  EXPECT_DOUBLE_EQ(line->points.front().y, line->points.back().y);
+  EXPECT_TRUE(requests.empty());  // Visualization is not a mission command.
+  EXPECT_FALSE(widget<QPushButton>("start_navigation")->isEnabled());
+  // A display added after taking the points must receive the current snapshot.
+  Preview late;
+  auto late_sub = peer->create_subscription<Preview>("autonomy/draft_route",
+    rclcpp::QoS(1).transient_local(), [&](Preview::ConstSharedPtr message) {late = *message;});
+  ASSERT_TRUE(waitFor([&]() {return late.markers.size() == previews.back().markers.size();}));
+}
+
+TEST_F(PanelContract, DraftRouteTracksEditsRemovalInvalidInputAndClear)
+{
+  click("add_waypoint"); click("add_waypoint"); click("add_waypoint");
+  auto table = widget<QTableWidget>("waypoints");
+  table->item(1, 0)->setText("12.5");
+  table->item(1, 2)->setText("-90");
+  ASSERT_TRUE(waitFor([&]() {
+    auto line = previewMarker("draft_route");
+    auto arrow = previewMarker("draft_headings", 1);
+    return line && line->points[1].x == 12.5 && arrow && arrow->pose.orientation.z < -.7;
+  }));
+  table->removeRow(0);
+  ASSERT_TRUE(waitFor([&]() {
+    auto line = previewMarker("draft_route");
+    return line && line->points.size() == 2 && line->points[0].x == 12.5;
+  }));
+  EXPECT_EQ(previews.back().markers.front().action, Marker::DELETEALL);
+  EXPECT_EQ(previewMarker("draft_labels", 1)->text, "2");
+  EXPECT_EQ(previewMarker("draft_labels", 2), nullptr);
+  table->item(0, 0)->setText("nan");
+  ASSERT_TRUE(waitFor([&]() {return previews.back().markers.size() == 1;}));
+  EXPECT_EQ(previews.back().markers[0].action, Marker::DELETEALL);
+  table->item(0, 0)->setText("1");
+  ASSERT_TRUE(waitFor([&]() {return previewMarker("draft_route") != nullptr;}));
+  click("clear_waypoints");
+  ASSERT_TRUE(waitFor([&]() {return previews.back().markers.size() == 1;}));
+  EXPECT_EQ(previews.back().markers[0].action, Marker::DELETEALL);
+  EXPECT_TRUE(requests.empty());
+}
+
+TEST_F(PanelContract, ChangingVesselClearsOldDraftAndPublishesNewTopicOnly)
+{
+  click("add_waypoint");
+  ASSERT_TRUE(waitFor([&]() {return previewMarker("draft_points") != nullptr;}));
+  Preview other;
+  auto other_sub = peer->create_subscription<Preview>("/other_vessel/autonomy/draft_route",
+    rclcpp::QoS(1).transient_local(), [&](Preview::ConstSharedPtr message) {other = *message;});
+  widget<QLineEdit>("vessel_namespace")->setText("other_vessel");
+  click("connect_vessel");
+  ASSERT_TRUE(waitFor([&]() {
+    return previews.back().markers.size() == 1 && other.markers.size() == 1;
+  }));
+  EXPECT_EQ(previews.back().markers.front().action, Marker::DELETEALL);
+  EXPECT_EQ(widget<QTableWidget>("waypoints")->rowCount(), 0);
+  click("add_waypoint");
+  ASSERT_TRUE(waitFor([&]() {return other.markers.size() > 1;}));
+  EXPECT_EQ(previews.back().markers.size(), 1u);
+  EXPECT_TRUE(requests.empty());
 }
 
 TEST_F(PanelContract, LifecycleHoldDockAndResetUseTheirOwnContracts)
@@ -292,6 +411,40 @@ TEST_F(PanelContract, PeerModeButtonsRestoreNavigationAndOnlyReflectConfirmedMod
   EXPECT_FALSE(widget<QPushButton>("switch_hold")->isChecked());
 }
 
+TEST_F(PanelContract, HoldGoalsStayDraftUntilExplicitNavigationModeIsConfirmed)
+{
+  state.mode = "HOLD";
+  ASSERT_TRUE(waitFor([&]() {return widget<QPushButton>("switch_hold")->isChecked();}));
+  nav2_rviz_plugins::ManagedNavigation transport(ns, panel.get(), []() {}, []() {});
+  ASSERT_TRUE(waitFor([&]() {return transport.ready() && transport.state().mode == "HOLD";}));
+  geometry_msgs::msg::PoseStamped goal;
+  goal.header.frame_id = "map"; goal.pose.position.x = 12.; goal.pose.orientation.w = 1.;
+  EXPECT_FALSE(transport.send("start", {goal}));
+  ASSERT_TRUE(waitFor([&]() {return widget<QTableWidget>("waypoints")->rowCount() == 1;}));
+  EXPECT_TRUE(requests.empty());
+  EXPECT_FALSE(widget<QPushButton>("start_navigation")->isEnabled());
+  // The callback itself is guarded, not just the button's enabled appearance.
+  auto start = widget<QPushButton>("start_navigation");
+  start->setEnabled(true); start->click();
+  EXPECT_TRUE(requests.empty());
+  EXPECT_TRUE(widget<QLabel>("management_response")->text().contains("NAVIGATION"));
+  management("switch_navigation", 1);
+  EXPECT_EQ(requests.back().command, "resume_navigation");
+  EXPECT_TRUE(widget<QPushButton>("switch_hold")->isChecked());  // No optimistic mode flip.
+  EXPECT_FALSE(transport.send("start", {goal}));
+  EXPECT_EQ(requests.size(), 1u);
+  state.mode = "NAVIGATION"; state.phase = "TRANSITIONING";
+  ASSERT_TRUE(waitFor([&]() {return transport.state().phase == "TRANSITIONING";}));
+  EXPECT_FALSE(transport.send("start", {goal}));
+  EXPECT_EQ(requests.size(), 1u);
+  state.phase = "PAUSED"; state.user_intent = "PAUSE";
+  ASSERT_TRUE(waitFor([&]() {return transport.state().phase == "PAUSED";}));
+  EXPECT_TRUE(transport.send("start", {goal}));
+  ASSERT_TRUE(waitFor([&]() {return requests.size() == 2 && transport.ready();}));
+  EXPECT_EQ(requests.back().command, "start");
+  EXPECT_EQ(requests.back().mode, "NAVIGATION");
+}
+
 TEST_F(PanelContract, InvalidInputDoesNotSendAndNamespaceChangeDropsOldWaypoints)
 {
   click("add_waypoint");
@@ -341,6 +494,33 @@ TEST_F(PanelContract, OriginalNav2GoalAndButtonsUseManagedLifecycleWithoutLayout
   QTest::mouseClick(cancel, Qt::LeftButton);
   ASSERT_TRUE(waitFor([&]() {return requests.size() == 5 && pause->isEnabled();}));
   EXPECT_EQ(requests.back().command, "stop");
+}
+
+TEST_F(PanelContract, OriginalNav2GoalCannotLeaveHold)
+{
+  state.mode = "HOLD";
+  ASSERT_TRUE(waitFor([&]() {return widget<QPushButton>("switch_hold")->isChecked();}));
+  auto original = loader->createSharedInstance("nav2_rviz_plugins/Navigation 2");
+  rviz_common::Config config;
+  config.mapSetValue("Managed Task", true);
+  config.mapSetValue("Namespace", QString::fromStdString(ns));
+  original->load(config); original->show();
+  auto pause = original->findChild<QPushButton *>("nav2_pause_resume");
+  ASSERT_TRUE(waitFor([&]() {return pause->isEnabled();}));
+  nav2_rviz_plugins::GoalUpdater.setGoal(10., 20., .5, "map");
+  ASSERT_TRUE(waitFor([&]() {return widget<QTableWidget>("waypoints")->rowCount() == 1;}));
+  EXPECT_TRUE(requests.empty());
+  EXPECT_TRUE(widget<QPushButton>("switch_hold")->isChecked());
+  management("switch_navigation", 1);
+  EXPECT_EQ(requests.back().command, "resume_navigation");
+  state.mode = "NAVIGATION"; state.phase = "PAUSED"; state.user_intent = "PAUSE";
+  ASSERT_TRUE(waitFor([&]() {
+    return widget<QPushButton>("switch_navigation")->isChecked() && pause->text() == "Resume";
+  }));
+  nav2_rviz_plugins::GoalUpdater.setGoal(30., 40., .5, "map");
+  ASSERT_TRUE(waitFor([&]() {return requests.size() == 2;}));
+  EXPECT_EQ(requests.back().command, "start");
+  EXPECT_EQ(requests.back().mode, "NAVIGATION");
 }
 }  // namespace
 

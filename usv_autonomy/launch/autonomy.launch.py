@@ -29,7 +29,8 @@ def generate_launch_description():
         tests = arg('simulation_test_controls').lower() == 'true'
         simulated_authority = arg('simulation_authority').lower() == 'true'
         stand_on = arg('left_crossing_stand_on').lower() == 'true'
-        if tests and arg('simulation_thrusters').lower() != 'true':
+        if tests and not (arg('simulation_thrusters').lower() == 'true'
+                          or arg('simulation_backend').lower() == 'true'):
             raise ValueError('simulation fault-test controls require the simulation backend')
         if simulated_authority and (not tests or arg('authority_adapter').lower() == 'true'):
             raise ValueError('simulated authority requires test controls and no FCU authority adapter')
@@ -97,12 +98,8 @@ def generate_launch_description():
             config = replace(config)
             if stand_on:
                 planner = config.get('planner_server', {}).get('ros__parameters', {})
-                if not {'GridBased', 'VORRTStar'}.issubset(planner.get('planner_plugins', [])):
-                    raise ValueError('left_crossing_stand_on requires GridBased and VORRTStar')
-                global_map = config.get('global_costmap', {}).get('global_costmap', {}).get('ros__parameters', {})
-                ts_layer = global_map.get('ts_projection_layer', {})
-                if ts_layer.get('plugin') == 'nav2_colregs_costmap_layers::TSProjectionLayer':
-                    ts_layer['stand_on_policy_topic'] = ('/' + ns if ns else '') + '/autonomy/maritime'
+                if 'VORRTStar' not in planner.get('planner_plugins', []):
+                    raise ValueError('left_crossing_stand_on requires VORRTStar for normal navigation')
             navigator = config.setdefault('bt_navigator', {}).setdefault('ros__parameters', {})
             navigator.update({
                 'require_managed_execution': True,
@@ -114,7 +111,8 @@ def generate_launch_description():
                     'nav2_follow_path_action_bt_node', 'nav2_wait_action_bt_node',
                     'nav2_remove_passed_goals_action_bt_node',
                     'nav2_rate_controller_bt_node', 'nav2_recovery_node_bt_node',
-                    'nav2_pipeline_sequence_bt_node', 'usv_navigation_contract_bt_node'],
+                    'nav2_pipeline_sequence_bt_node', 'usv_navigation_contract_bt_node',
+                    'usv_stand_on_path_bt_node'],
             })
             config.setdefault('controller_server', {}).setdefault('ros__parameters', {}).update(
                 {'require_managed_execution': True})
@@ -162,6 +160,8 @@ def generate_launch_description():
         DeclareLaunchArgument('fcu_state_clock', default_value='system',
                               description='Source stamp clock, independent of BT use_sim_time: system or ros'),
         DeclareLaunchArgument('simulation_thrusters', default_value='false'),
+        DeclareLaunchArgument('simulation_backend', default_value='false',
+                              description='External Gazebo managed bridge owned by modular bringup'),
         DeclareLaunchArgument('simulation_test_controls', default_value='false'),
         DeclareLaunchArgument('simulation_authority', default_value='false',
                               description='Synthetic FCU authority; forbidden with the real authority adapter'),

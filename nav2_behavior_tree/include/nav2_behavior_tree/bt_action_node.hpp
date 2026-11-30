@@ -27,6 +27,7 @@
 #include "nav2_util/node_utils.hpp"
 #include "rclcpp_action/rclcpp_action.hpp"
 #include "nav2_behavior_tree/bt_conversions.hpp"
+#include "nav2_behavior_tree/registered_action_client.hpp"
 #include "usv_interfaces/srv/navigation_control.hpp"
 
 namespace nav2_behavior_tree
@@ -107,7 +108,7 @@ public:
   void createActionClient(const std::string & action_name)
   {
     // Now that we have the ROS node to use, create the action client for this BT action
-    action_client_ = rclcpp_action::create_client<ActionT>(node_, action_name, callback_group_);
+    action_client_ = RegisteredActionClient<ActionT>::create(node_, action_name, callback_group_);
 
     // Make sure the server is actually there before continuing
     RCLCPP_DEBUG(node_->get_logger(), "Waiting for \"%s\" action server", action_name.c_str());
@@ -238,6 +239,7 @@ public:
             "Timed out while waiting for action server to acknowledge goal request for %s",
             action_name_.c_str());
           future_goal_handle_.reset();
+          stop_managed_attempt(true);
           return BT::NodeStatus::FAILURE;
         }
       }
@@ -267,6 +269,7 @@ public:
               "Timed out while waiting for action server to acknowledge goal request for %s",
               action_name_.c_str());
             future_goal_handle_.reset();
+            stop_managed_attempt(true);
             return BT::NodeStatus::FAILURE;
           }
         }
@@ -355,6 +358,10 @@ public:
         RCLCPP_ERROR(
           node_->get_logger(),
           "Failed to get result for %s in node halt!", action_name_.c_str());
+      } else {
+        // The retired callback generation deliberately cannot update result_.
+        // Preserve the synchronously confirmed result for on_cancelled hooks.
+        result_ = future_result.get();
       }
 
       on_cancelled();
@@ -427,6 +434,13 @@ protected:
       tracking->operation = "register";
       tracking->key = action_name_ + ":" + std::to_string(std::random_device{}()) + ":" +
         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+      const auto goal_id = action_client_->prepare_goal_id();
+      std::ostringstream uuid;
+      uuid << std::hex << std::setfill('0');
+      for (const auto byte : goal_id) {
+        uuid << std::setw(2) << static_cast<unsigned>(byte);
+      }
+      tracking->goal_id = uuid.str();
       auto registered = usv_client_->async_send_request(tracking);
       const auto registration_status =
         callback_group_executor_.spin_until_future_complete(registered, server_timeout_);
@@ -545,7 +559,7 @@ protected:
   }
 
   std::string action_name_;
-  typename std::shared_ptr<rclcpp_action::Client<ActionT>> action_client_;
+  std::shared_ptr<RegisteredActionClient<ActionT>> action_client_;
   rclcpp::Client<usv_interfaces::srv::NavigationControl>::SharedPtr usv_client_;
 
   // All ROS2 actions have a goal and a result

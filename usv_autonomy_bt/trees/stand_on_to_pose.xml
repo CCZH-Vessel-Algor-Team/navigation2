@@ -3,12 +3,8 @@
     <RecoveryNode number_of_retries="12" name="BoundedStandOnRecovery">
       <Sequence>
         <NavigationContract operation="begin"/>
-        <PipelineSequence>
-          <RateController hz="0.333">
-            <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased"/>
-          </RateController>
-          <FollowPath path="{path}" controller_id="FollowPath"/>
-        </PipelineSequence>
+        <StandOnPath path="{path}"/>
+        <FollowPath path="{path}" controller_id="FollowPath"/>
       </Sequence>
       <Sequence>
         <NavigationContract operation="stop"/>

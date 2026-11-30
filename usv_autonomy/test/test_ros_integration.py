@@ -16,7 +16,7 @@ from geometry_msgs.msg import PoseStamped, TransformStamped
 from lifecycle_msgs.srv import ChangeState
 from nav2_msgs.action import ComputePathToPose, ComputePathThroughPoses, FollowPath, Wait
 from nav_msgs.msg import Odometry, Path as NavPath
-from rclpy.action import ActionServer, ActionClient, CancelResponse
+from rclpy.action import ActionServer, ActionClient, CancelResponse, GoalResponse
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
@@ -45,12 +45,15 @@ class Peers(Node):
         self.sequence = 0
         self.plans = 0
         self.planner_ids = []
+        self.followed_paths = []
         self.stand_on = False
         self.maritime_policy = None
         self.encounter_report = None
         self.fail_plans = 0
         self.plan_delay = 0.
         self.planning_active = False
+        self.follow_accept_delay = 0.
+        self.follow_accept_pending = False
         self.wait_calls = 0
         self.fail_wait = False
         self.regular_allowed, self.regular_cap = True, 1.
@@ -65,6 +68,7 @@ class Peers(Node):
         self.rule_pub = self.create_publisher(MaritimeRuleDecision, 'autonomy/maritime', 1)
         self.regular_pub = self.create_publisher(SafetyConstraintState, 'autonomy/regular_safety', 1)
         self.motion_pub = self.create_publisher(ManagedMotion, 'autonomy/motion_raw', 1)
+        self.plan_pub = self.create_publisher(NavPath, 'plan', 10)
         self.create_subscription(ActuatorCommand, 'control/actuator_command', self.commands.append, 10)
         self.manage_client = self.create_client(ManageMission, 'autonomy/manage', callback_group=self.group)
         self.servers = [
@@ -73,6 +77,7 @@ class Peers(Node):
             ActionServer(self, ComputePathThroughPoses, 'compute_path_through_poses', self.plan_many,
                          callback_group=self.group),
             ActionServer(self, FollowPath, 'follow_path', self.follow, callback_group=self.group,
+                         goal_callback=self.accept_follow,
                          cancel_callback=lambda _: CancelResponse.ACCEPT),
             ActionServer(self, Wait, 'wait', self.wait, callback_group=self.group,
                          cancel_callback=lambda _: CancelResponse.ACCEPT),
@@ -123,6 +128,7 @@ class Peers(Node):
         rule.header.stamp, rule.valid = stamp, True
         rule.intervention_required, rule.clear_confirmed = self.waiting, not self.waiting
         rule.stand_on = self.stand_on
+        rule.target_id.uuid = [1] + [0] * 15
         if self.maritime_policy is not None:
             self.maritime_policy.update([self.encounter_report])
             waiting, valid, clear = self.maritime_policy.decision()
@@ -162,12 +168,14 @@ class Peers(Node):
             handle.canceled()
             return result
         result.path = self.path(handle.request.goal)
+        self.plan_pub.publish(result.path)
         handle.succeed()
         return result
 
     async def plan_many(self, handle):
         result = ComputePathThroughPoses.Result()
         result.path = self.path(handle.request.goals[-1])
+        self.plan_pub.publish(result.path)
         handle.succeed()
         return result
 
@@ -181,7 +189,16 @@ class Peers(Node):
         path.poses = [start, goal]
         return path
 
+    async def accept_follow(self, request):
+        delay, self.follow_accept_delay = self.follow_accept_delay, 0.
+        if delay:
+            self.follow_accept_pending = True
+            await self.delay(delay)
+            self.follow_accept_pending = False
+        return GoalResponse.ACCEPT
+
     async def follow(self, handle):
+        self.followed_paths.append(handle.request.path)
         self.generation += 1
         generation = self.generation
         self.current, self.active = handle.request, True
@@ -304,7 +321,8 @@ def test_real_trees_pause_risk_authority_retry_and_checkpoint(tmp_path):
         plugins = '[nav2_compute_path_to_pose_action_bt_node,nav2_compute_path_through_poses_action_bt_node,' \
                   'nav2_follow_path_action_bt_node,nav2_wait_action_bt_node,nav2_rate_controller_bt_node,' \
                   'nav2_remove_passed_goals_action_bt_node,' \
-                  'nav2_recovery_node_bt_node,nav2_pipeline_sequence_bt_node,usv_navigation_contract_bt_node]'
+                  'nav2_recovery_node_bt_node,nav2_pipeline_sequence_bt_node,usv_navigation_contract_bt_node,' \
+                  'usv_stand_on_path_bt_node]'
         start('nav2_bt_navigator', 'bt_navigator', ['-p', 'robot_base_frame:=boat/base_link',
             '-p', 'require_managed_execution:=true', '-p', 'plugin_lib_names:=' + plugins,
             '-p', 'default_server_timeout:=200',
@@ -339,10 +357,30 @@ def test_real_trees_pause_risk_authority_retry_and_checkpoint(tmp_path):
         assert 'maritime' not in mission.core.blockers and not mission.active_stand_on
         peers.maritime_policy = None
         old_execution = mission.core.execution
+        until(lambda: mission.stand_on_route.cached is not None)
+        saved_path = peers.followed_paths[-1]
+        followed = len(peers.followed_paths)
         peers.stand_on = True
-        until(lambda: peers.planner_ids[-1] == 'GridBased' and mission.core.execution != old_execution
-              and output(ActuatorCommand.VELOCITY_CONTROL))
+        until(lambda: mission.active_stand_on and mission.core.execution != old_execution
+              and len(peers.followed_paths) > followed and output(ActuatorCommand.VELOCITY_CONTROL))
+        assert set(peers.planner_ids) == {'VORRTStar'}
+        plan_count = len(peers.planner_ids)
+        assert peers.followed_paths[-1].poses == saved_path.poses
+        # An unrelated publication cannot alter the captured stand-on route.
+        unrelated = peers.path(saved_path.poses[-1])
+        unrelated.poses[0].pose.position.y = 100.
+        peers.plan_pub.publish(unrelated)
+        end = monotonic() + 3.5  # Longer than the former periodic GridBased replan.
+        until(lambda: monotonic() >= end)
+        assert len(peers.planner_ids) == plan_count
+        assert mission.stand_on_route.get(mission.core.task).poses == saved_path.poses
         assert mission.core.task['index'] == 0 and mission.core.task['task_retries'] == 0
+        peers.waiting = True
+        until(lambda: output(ActuatorCommand.NEUTRAL) and not mission.core.execution)
+        assert mission.core.blockers['maritime'] and not mission.core.permitted
+        peers.waiting = False
+        until(lambda: mission.active_stand_on and output(ActuatorCommand.VELOCITY_CONTROL))
+        assert peers.followed_paths[-1].poses == saved_path.poses
         old_execution = mission.core.execution
         peers.stand_on = False
         until(lambda: peers.planner_ids[-1] == 'VORRTStar' and mission.core.execution != old_execution
@@ -412,6 +450,10 @@ def test_real_trees_pause_risk_authority_retry_and_checkpoint(tmp_path):
         # point/yaw Action to succeed, and continue monitoring between returns.
         assert call('switch', 'hold', 'HOLD').accepted
         until(lambda: mission.core.task['id'] == 'hold' and mission.core.task['hold_anchor'] is not None)
+        hold_id = mission.core.task['id']
+        denied = call('start', 'goal-must-not-switch-hold')
+        assert not denied.accepted and denied.code == 409 and 'NAVIGATION' in denied.reason
+        assert mission.core.task['id'] == hold_id and mission.core.task['intent'] == 'RUN'
         anchor = mission.core.task['hold_anchor']['position'][0]
         executions = set()
         for count in range(1, 4):
@@ -456,6 +498,38 @@ def test_real_trees_pause_risk_authority_retry_and_checkpoint(tmp_path):
         until(lambda: mission.core.task['hold_returns'] == 4 and not mission.core.execution)
         assert mission.core.task['hold_anchor']['position'][0] == anchor
         assert mission.store.tasks()['hold']['task_retries'] == 1
+        # Actual field failure: SendGoal acceptance comes after the BT deadline,
+        # then the leaf stops spinning. Registration must already identify the
+        # wire goal; UNKNOWN/early cancel must be retried until real terminal.
+        peers.follow_accept_delay = 1.2
+        peers.pose_x = anchor + 5.
+        until(lambda: peers.follow_accept_pending and any(
+            k.startswith('follow_path:') for k in mission.child_results.pending))
+        registered = set(mission.core.records)
+        assert registered
+        end = monotonic() + .3  # Exceed the C++ 200 ms acknowledgement deadline.
+        until(lambda: monotonic() >= end)
+        assert call('pause', 'hold').accepted
+        until(lambda: not peers.follow_accept_pending and not mission.core.records
+              and not mission.core.execution and not peers.active)
+        assert not mission.core.fault and mission.core.quiet()
+        assert output(ActuatorCommand.NEUTRAL) and not mission.core.permitted
+        assert mission.core.task['task_retries'] == 1
+        # Repeat without operator pause: real recovery must wait for the late
+        # goal's terminal, charge one retry, and authorize a fresh attempt.
+        peers.follow_accept_delay = 1.2
+        wait_calls = peers.wait_calls
+        assert call('resume', 'hold').accepted
+        until(lambda: peers.follow_accept_pending)
+        late_epoch = mission.core.epoch
+        until(lambda: peers.wait_calls > wait_calls)
+        assert not peers.active and not mission.core.records
+        assert not mission.core.permitted and output(ActuatorCommand.NEUTRAL)
+        assert mission.core.task['task_retries'] == 2
+        until(lambda: mission.core.epoch > late_epoch and output(ActuatorCommand.VELOCITY_CONTROL))
+        assert not mission.core.fault
+        peers.pose_x = anchor + 1.8
+        until(lambda: mission.core.task['hold_returns'] == 5 and not mission.core.execution)
         assert call('resume_navigation').accepted
         until(lambda: mission.core.task['id'] == 'integration' and not mission.core.execution)
         assert mission.core.task['intent'] == 'PAUSE' and output(ActuatorCommand.NEUTRAL)
@@ -479,7 +553,7 @@ def test_real_trees_pause_risk_authority_retry_and_checkpoint(tmp_path):
         assert call('switch', 'ignored-manual-id', 'HOLD', manual_anchor=-12.).accepted
         until(lambda: mission.core.pending_task is None)
         assert mission.core.task['hold_anchor']['position'][0] == -12.
-        assert mission.core.task['hold_returns'] == 4 and mission.core.task['task_retries'] == 1
+        assert mission.core.task['hold_returns'] == 5 and mission.core.task['task_retries'] == 2
         assert mission.core.task['intent'] == 'PAUSE' and not mission.core.execution
         assert call('resume_navigation').accepted
         until(lambda: mission.core.task['id'] == 'integration' and not mission.core.execution)
@@ -507,12 +581,22 @@ def test_real_trees_pause_risk_authority_retry_and_checkpoint(tmp_path):
         peers.finish, peers.pose_x = False, 0.
         assert call('start', 'batch', policy='VIA').accepted
         until(lambda: mission.core.task['id'] == 'batch' and output(ActuatorCommand.VELOCITY_CONTROL))
+        until(lambda: mission.stand_on_route.cached is not None
+              and mission.stand_on_route.cached[0][0] == 'batch')
+        old_execution = mission.core.execution
+        peers.stand_on = True
+        until(lambda: mission.active_stand_on and mission.core.execution != old_execution
+              and output(ActuatorCommand.VELOCITY_CONTROL))
+        frozen_batch = mission.stand_on_route.get(mission.core.task)
         peers.pose_x = 10.
         until(lambda: mission.core.task['index'] == 1)
         assert mission.store.tasks()['batch']['completed'] == [0]
+        assert mission.stand_on_route.get(mission.core.task) == frozen_batch
         peers.finish = True
         until(lambda: mission.core.task['state'] == 'COMPLETED')
         assert mission.store.tasks()['batch']['completed'] == [0, 1]
+        peers.stand_on = False
+        until(lambda: not mission.active_stand_on and mission.core.cancel_since is None)
         # Geographic compatibility uses the localization service, not a fake origin.
         legacy = ActionClient(peers, ExecuteAutoTask, 'execute_auto_task')
         until(legacy.server_is_ready)
@@ -547,6 +631,10 @@ def test_real_trees_pause_risk_authority_retry_and_checkpoint(tmp_path):
         until(lambda: mission.core.task['id'] == 'timed-hold' and mission.core.task['state'] == 'COMPLETED')
         assert mission.store.tasks()['timed-hold']['hold_elapsed'] >= .7
         peers.finish = True
+        assert call('resume_navigation').accepted
+        until(lambda: mission.core.task['spec']['mode'] == 'NAVIGATION'
+              and mission.core.cancel_since is None)
+        assert mission.core.task['intent'] == 'PAUSE' and not mission.core.permitted
         assert call('start', 'loop', loop=True).accepted
         until(lambda: mission.core.task['id'] == 'loop' and mission.core.task['lap'] >= 1)
         assert call('pause', 'loop').accepted
@@ -574,6 +662,16 @@ def test_real_trees_pause_risk_authority_retry_and_checkpoint(tmp_path):
         assert not mission.core.fault and 'execution_failed' not in mission.core.blockers
         assert mission.core.task['task_retries'] == 1 and peers.plans > plans
         assert mission.store.db.execute("SELECT COUNT(*) FROM events WHERE kind='child_not_sent'").fetchone()[0] >= 1
+        # A new task cannot inherit another task's pre-encounter reference.
+        peers.stand_on = True
+        until(lambda: mission.active_stand_on and output(ActuatorCommand.VELOCITY_CONTROL))
+        followed = len(peers.followed_paths)
+        assert call('start', 'stand-on-without-approved-route').accepted
+        until(lambda: mission.core.task['id'] == 'stand-on-without-approved-route'
+              and mission.core.blockers.get('stand_on_reference') and not mission.core.execution)
+        assert output(ActuatorCommand.NEUTRAL) and not mission.core.permitted
+        assert len(peers.followed_paths) == followed and not mission.core.fault
+        peers.stand_on = False
     finally:
         for process in processes:
             process.send_signal(signal.SIGINT)
@@ -587,7 +685,7 @@ def test_real_trees_pause_risk_authority_retry_and_checkpoint(tmp_path):
             executor.remove_node(node)
             node.destroy_node()
         mission.store.close()
-        executor.shutdown()
+        executor.shutdown(timeout_sec=1.)
         rclpy.shutdown()
         for log in logs:
             log.close()

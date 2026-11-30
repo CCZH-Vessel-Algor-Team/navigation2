@@ -13,6 +13,8 @@ ManagedNavigation::ManagedNavigation(const std::string & ns, QObject * parent,
     "rviz_managed_navigation_" + QUuid::createUuid().toString(QUuid::Id128).left(8).toStdString(),
     ns.empty() ? "/" : "/" + ns, options);
   client_ = node_->create_client<Service>("autonomy/manage");
+  draft_goal_publisher_ = node_->create_publisher<geometry_msgs::msg::PoseStamped>(
+    "autonomy/goal_pose", 10);
   subscription_ = node_->create_subscription<usv_interfaces::msg::AutonomyState>(
     "autonomy/state", 1, [this](usv_interfaces::msg::AutonomyState::ConstSharedPtr state) {
       state_ = *state; valid_ = true; received_ = std::chrono::steady_clock::now();
@@ -33,6 +35,15 @@ bool ManagedNavigation::send(const std::string & command,
   const std::vector<geometry_msgs::msg::PoseStamped> & goals, const std::string & policy)
 {
   if (!ready()) {message_ = "等待新鲜任务状态/管理服务，未发送请求"; updated_(); return false;}
+  if (command == "start" &&
+    ((!state_.mode.empty() && state_.mode != "NAVIGATION") ||
+    state_.phase == "TRANSITIONING" || state_.phase == "RECOVERING"))
+  {
+    for (const auto & goal : goals) {draft_goal_publisher_->publish(goal);}
+    message_ = "目标仅加入待用航点；请先点击 NAVIGATION，等待模式切换完成后再启动导航";
+    updated_();
+    return false;
+  }
   auto request = std::make_shared<Service::Request>();
   request->command = command;
   request->expected_boot_id = state_.boot_id;

@@ -322,6 +322,39 @@ TEST_F(BTActionNodeTestFixture, test_server_timeout_success)
   EXPECT_GE(ticks, 1);
 }
 
+TEST_F(BTActionNodeTestFixture, registered_uuid_is_the_actual_wire_goal_id)
+{
+  using Action = test_msgs::action::Fibonacci;
+  auto group = node_->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive, false);
+  rclcpp::executors::SingleThreadedExecutor executor;
+  executor.add_callback_group(group, node_->get_node_base_interface());
+  auto client = nav2_behavior_tree::RegisteredActionClient<Action>::create(
+    node_, "fibonacci", group);
+  ASSERT_TRUE(client->wait_for_action_server(1s));
+  action_server_->setServerLoopRate(10ns);
+  Action::Goal goal;
+  goal.order = 2;
+  // An abandoned pre-send registration must not force the next send's identity.
+  const auto abandoned = client->prepare_goal_id();
+  const auto registered = client->prepare_goal_id();
+  EXPECT_NE(abandoned, registered);
+  auto future = client->async_send_goal(goal);
+  ASSERT_EQ(executor.spin_until_future_complete(future, 2s), rclcpp::FutureReturnCode::SUCCESS);
+  auto handle = future.get();
+  ASSERT_NE(handle, nullptr);
+  EXPECT_EQ(handle->get_goal_id(), registered);
+  auto result = client->async_get_result(handle);
+  ASSERT_EQ(executor.spin_until_future_complete(result, 2s), rclcpp::FutureReturnCode::SUCCESS);
+  // Reservation is consumed exactly once; legacy/non-managed sends stay unique.
+  future = client->async_send_goal(goal);
+  ASSERT_EQ(executor.spin_until_future_complete(future, 2s), rclcpp::FutureReturnCode::SUCCESS);
+  handle = future.get();
+  ASSERT_NE(handle, nullptr);
+  EXPECT_NE(handle->get_goal_id(), registered);
+  result = client->async_get_result(handle);
+  ASSERT_EQ(executor.spin_until_future_complete(result, 2s), rclcpp::FutureReturnCode::SUCCESS);
+}
+
 TEST_F(BTActionNodeTestFixture, test_server_timeout_failure)
 {
   // create tree

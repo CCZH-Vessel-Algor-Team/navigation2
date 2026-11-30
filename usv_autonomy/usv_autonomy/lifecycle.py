@@ -202,6 +202,21 @@ class Coordinator:
     def remember_request(self, key, result):
         self.store.remember(key, {'fingerprint': self.request_fingerprint, 'result': result})
 
+    @staticmethod
+    def new_task(task_id, spec):
+        return dict(id=task_id, spec=copy.deepcopy(spec), intent='RUN', state='READY',
+                    index=0, lap=0, completed=[], checkpoint=1, leg_retries={}, task_retries=0,
+                    reservation=None, recovery_seconds=0.0, recovery_open=False,
+                    budget_uncertain=False, return_confirmation=False,
+                    hold_anchor=spec.get('hold', {}).get('anchor'), hold_returns=0, hold_elapsed=0.0)
+
+    def navigation_admission(self):
+        if self.task and self.task['spec']['mode'] != 'NAVIGATION':
+            return '请先点击 NAVIGATION 切换模式，再提交导航目标'
+        if self.pending_task or self.cancel_since is not None:
+            return '等待模式切换和旧执行退出完成，再提交导航目标'
+        return ''
+
     def manage(self, command, task_id='', spec=None, request_id='', expected=0):
         if not request_id:
             return False, 400, 'request_id required'
@@ -245,13 +260,13 @@ class Coordinator:
                 return False, 400, 'unsupported mode'
             if mode == 'NAVIGATION' and not spec.get('goals'):
                 return False, 400, 'empty goals'
+            if mode == 'NAVIGATION':
+                denial = self.navigation_admission()
+                if denial:
+                    return False, 409, denial
             if task_id in self.tasks:
                 return False, 409, 'task ID already exists; use resume_task or a new ID'
-            task = dict(id=task_id, spec=copy.deepcopy(spec), intent='RUN', state='READY',
-                        index=0, lap=0, completed=[], checkpoint=1, leg_retries={}, task_retries=0,
-                        reservation=None, recovery_seconds=0.0, recovery_open=False,
-                        budget_uncertain=False, return_confirmation=False,
-                         hold_anchor=spec.get('hold', {}).get('anchor'), hold_returns=0, hold_elapsed=0.0)
+            task = self.new_task(task_id, spec)
             if mode == 'HOLD' and self.task:
                 task['navigation_task_id'] = (self.task['id'] if self.task['spec']['mode'] == 'NAVIGATION'
                                               else self.task.get('navigation_task_id', ''))
@@ -279,19 +294,35 @@ class Coordinator:
             candidates = [task for task in self.tasks.values()
                           if task['spec']['mode'] == 'NAVIGATION'
                           and task['state'] not in ('COMPLETED', 'CANCELED')]
-            if not candidates:
-                return False, 409, '没有可接续的导航任务；请先新建导航任务'
             previous = self.tasks.get(self.task.get('navigation_task_id', '')) if self.task else None
-            if (self.task and self.task.get('navigation_task_id') and previous not in candidates):
-                return False, 409, '原导航任务已结束或不可接续；请先新建导航任务'
-            target = (self.task if self.task in candidates else
-                      previous if previous in candidates else candidates[-1])
+            if self.task in candidates:
+                target = self.task
+            elif previous in candidates:
+                target = previous
+            elif candidates and not (self.task and self.task.get('navigation_task_id')):
+                target = candidates[-1]
+            else:
+                # Explicit mode selection is possible without an old route.
+                # This paused, empty context cannot execute or resume; a later
+                # goal submission creates a real navigation task after cleanup.
+                target = self.new_task('navigation-selection-' + identity(),
+                                       dict(mode='NAVIGATION', goals=[], hold={}))
+                target['intent'], target['state'] = 'PAUSE', 'PAUSED'
+                with self.store.transaction():
+                    self.store.save(target, 'navigation_mode_created')
+                self.tasks[target['id']] = target
             task_id = target['id']
             command = 'select_task'
         if command in ('resume_task', 'select_task'):
             target = self.tasks.get(task_id)
             if not target or target['state'] in ('COMPLETED', 'CANCELED'):
                 return False, 409, 'task not resumable'
+            if command == 'resume_task' and target['spec']['mode'] == 'NAVIGATION':
+                denial = self.navigation_admission()
+                if denial:
+                    return False, 409, denial
+                if not target['spec'].get('goals'):
+                    return False, 409, 'NAVIGATION 已选择；请先设置目标点或新建导航任务'
             if target.get('budget_uncertain'):
                 return False, 409, 'uncertain recovery interval requires budget reconciliation or a new task'
             if selected_hold is not None:
@@ -342,6 +373,8 @@ class Coordinator:
             return False, 409, 'terminal task requires a new start'
         waiting = False
         if command == 'resume':
+            if self.task['spec']['mode'] == 'NAVIGATION' and not self.task['spec'].get('goals'):
+                return False, 409, 'NAVIGATION 已选择；请先设置目标点或新建导航任务'
             # A late, independently confirmed terminal result can complete the
             # cleanup. Only an explicit continue clears this specific timeout.
             if self.fault.startswith('cancel_timeout:') and self.quiet():

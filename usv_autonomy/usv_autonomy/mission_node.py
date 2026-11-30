@@ -9,7 +9,7 @@ from time import monotonic
 import rclpy
 from action_msgs.msg import GoalStatus
 from nav2_msgs.action import NavigateToPose, NavigateThroughPoses
-from nav_msgs.msg import Odometry
+from nav_msgs.msg import Odometry, Path as NavPath
 from lifecycle_msgs.srv import GetState
 from lifecycle_msgs.msg import State as LifecycleState
 from rclpy.action import ActionClient, ActionServer, CancelResponse, GoalResponse
@@ -25,13 +25,14 @@ from usv_interfaces.msg import (
     AutonomyState, ControlAuthorityState, ExecutionEvidence, GateState,
     MaritimeRuleDecision, MotionPermit, SafetyConstraintState, TaskProgress,
 )
-from usv_interfaces.srv import AutonomyStep, ManageMission, NavigationControl, ResetSafetyLatch, ResetMaritimeEvent
+from usv_interfaces.srv import AutonomyStep, ManageMission, NavigationControl, ResetSafetyLatch, ResetMaritimeEvent, GetStandOnPath
 
 from .lifecycle import Coordinator, FAILURE, SUCCESS, RUNNING, identity, validate_pose
 from .ros_helpers import duration, fresh_stamp, observation_age, pose_dict, pose_message, seconds, bounded_call
 from .store import Store
 from .child_results import ChildResults
 from .hold_visualization import hold_markers
+from .stand_on_path import StandOnRoute
 from visualization_msgs.msg import MarkerArray
 from rclpy.qos import QoSProfile, DurabilityPolicy
 
@@ -54,12 +55,15 @@ class Mission(Node):
         self.base = param('base_frame', 'usv_1/base_link')
         self.pose_timeout = param('pose_timeout', 1.0)
         self.goal_tolerance = param('goal_tolerance', 1.5)
+        self.stand_on_route = StandOnRoute(monotonic, self.frame,
+            param('stand_on_path_max_age', 10.), self.goal_tolerance)
         self.tree = param('navigation_tree', '')
         self.through_tree = param('navigation_through_tree', '')
         self.stand_on_enabled = param('left_crossing_stand_on', False)
         self.stand_on_tree = param('stand_on_navigation_tree', '')
         self.stand_on_through_tree = param('stand_on_navigation_through_tree', '')
         self.desired_stand_on = self.active_stand_on = False
+        self.stand_on_target = bytes(16)
         self.policy_changed_at = monotonic()
         self.planner_settle_time = param('planner_switch_settle_time', 0.5)
         if not math.isfinite(self.planner_settle_time) or self.planner_settle_time < 0:
@@ -118,6 +122,8 @@ class Mission(Node):
         self.create_service(ManageMission, 'autonomy/manage', self.manage)
         self.create_service(AutonomyStep, 'autonomy/step', self.step)
         self.create_service(NavigationControl, 'autonomy/navigation_control', self.navigation_control)
+        self.create_service(GetStandOnPath, 'autonomy/stand_on_path', self.get_stand_on_path)
+        self.create_subscription(NavPath, 'plan', self.observe_plan, 10)
         self.create_subscription(ControlAuthorityState, 'control/authority', self.authority, 1)
         self.create_subscription(SafetyConstraintState, 'autonomy/safety', self.safety, 1)
         self.create_subscription(SafetyConstraintState, 'autonomy/regular_safety', self.regular, 1)
@@ -179,9 +185,19 @@ class Mission(Node):
             self.handover_event = ''
         self.core.set_blocker('maritime_handover', bool(self.handover_event))
         desired = bool(self.stand_on_enabled and msg.valid and msg.stand_on
-                       and not msg.intervention_required and not self.handover_event)
-        if desired != self.desired_stand_on:
+                        and not msg.intervention_required and not self.handover_event)
+        target = bytes(msg.target_id.uuid)
+        changed = desired != self.desired_stand_on or (desired and target != self.stand_on_target)
+        if desired and changed:
+            self.stand_on_route.enter(self.core.task, self.core.execution, target)
+        elif msg.valid and msg.clear_confirmed and not msg.stand_on:
+            self.stand_on_route.clear()
+        if not desired:
+            self.core.set_blocker('stand_on_reference', False)
+        if changed:
             self.policy_changed_at = monotonic()
+            self.core.set_blocker('planner_switch', True)
+        self.stand_on_target = target
         self.desired_stand_on = desired
         if self.desired_stand_on != self.active_stand_on:
             self.core.set_blocker('planner_switch', True)
@@ -423,6 +439,32 @@ class Mission(Node):
         handle.succeed() if result.success else handle.abort()
         return result
 
+    def observe_plan(self, path):
+        c = self.core
+        if c.runnable() and not c.frozen and not self.active_stand_on and not self.desired_stand_on:
+            self.stand_on_route.observe(path, c.task, c.execution)
+
+    def get_stand_on_path(self, request, response):
+        c = self.core
+        if ((request.execution_id, request.attempt_id, request.epoch) !=
+                (c.execution, c.attempt, c.epoch) or not c.execution
+                or not c.runnable() or c.frozen or not c.permitted
+                or not self.active_stand_on or not self.desired_stand_on
+                or monotonic() - self.rules_time > 1.0 or not self.rules_valid):
+            response.reason = 'stale/inactive stand-on execution'
+            return response
+        path = self.stand_on_route.get(c.task, self.pose, self.stand_on_target)
+        if path is None:
+            c.set_blocker('stand_on_reference', True)
+            c.reason = '缺少进入直航船状态前的有效航线；保持停止，等待规则解除或人工处理'
+            response.reason = c.reason
+            return response
+        response.accepted = True
+        path.header.stamp = self.get_clock().now().to_msg()
+        response.path = path
+        response.reason = 'immutable pre-encounter route; public obstacles remain occupied'
+        return response
+
     def navigation_control(self, request, response):
         try:
             if request.operation == 'passed':
@@ -438,7 +480,7 @@ class Mission(Node):
             response.status = self.core.navigation_control(
                 request.operation, request.execution_id, request.attempt_id,
                 request.epoch, request.key, request.outcome, request.retryable, request.goal_id)
-            if request.operation == 'accepted' and response.status == SUCCESS:
+            if request.operation in ('register', 'accepted') and response.status == SUCCESS:
                 self.child_results.watch(request)
         except Exception as exc:
             self.fail_storage(exc)
@@ -754,7 +796,9 @@ class Mission(Node):
         elif c.cancel_since is not None:
             state.reason = '; '.join(c.exit_obstacles(c.cancel_scope == 'EXECUTION')) or c.reason
         elif task and task['intent'] == 'PAUSE':
-            state.reason = '人工暂停；点击继续重新校验准入并规划未完成目标'
+            state.reason = ('NAVIGATION 已选择；请设置目标点或新建导航任务'
+                            if task['spec']['mode'] == 'NAVIGATION' and not task['spec']['goals']
+                            else '人工暂停；点击继续重新校验准入并规划未完成目标')
         elif c.blockers.get('navigation_backend'):
             state.reason = '等待 bt_navigator active；当前生命周期状态: ' + str(self.backend_state)
         elif task and task['spec']['mode'] == 'HOLD' and c.runnable() and not c.execution:

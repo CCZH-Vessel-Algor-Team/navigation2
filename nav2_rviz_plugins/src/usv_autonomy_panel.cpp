@@ -13,6 +13,7 @@
 #include <QHeaderView>
 #include <QRegularExpression>
 #include <QScrollArea>
+#include <QSignalBlocker>
 #include <QStringList>
 #include <QUuid>
 #include <QVBoxLayout>
@@ -132,8 +133,12 @@ UsvAutonomyPanel::UsvAutonomyPanel(QWidget * parent) : Panel(parent)
   goals_->setMinimumHeight(70);
   goals_->setMaximumHeight(110);
   navigation_layout->addWidget(goals_);
+  connect(goals_, &QTableWidget::cellChanged, this, [this]() {publishRoutePreview();});
+  connect(goals_->model(), &QAbstractItemModel::rowsRemoved, this, [this]() {publishRoutePreview();});
   auto clear = button("清空航点", "clear_waypoints");
-  connect(clear, &QPushButton::clicked, this, [this]() {goals_->setRowCount(0);});
+  connect(clear, &QPushButton::clicked, this, [this]() {
+      goals_->setRowCount(0); publishRoutePreview();
+    });
   navigation_layout->addWidget(clear);
   task_id_ = new QLineEdit;
   task_id_->setObjectName("new_task_id");
@@ -145,8 +150,12 @@ UsvAutonomyPanel::UsvAutonomyPanel(QWidget * parent) : Panel(parent)
   policy_->addItems({"REQUIRED", "VIA"});
   loop_ = new QCheckBox("循环");
   loop_->setObjectName("loop_execution");
+  connect(loop_, &QCheckBox::toggled, this, [this]() {publishRoutePreview();});
   options->addWidget(policy_); options->addWidget(loop_);
   navigation_layout->addLayout(options);
+  auto preview_hint = new QLabel("橙色连线：待用航线示意（非避障规划路径）；取点不会启动航行");
+  preview_hint->setWordWrap(true);
+  navigation_layout->addWidget(preview_hint);
   left->addWidget(navigation);
   left->addStretch();
 
@@ -334,7 +343,11 @@ UsvAutonomyPanel::UsvAutonomyPanel(QWidget * parent) : Panel(parent)
   timer_->start(100);
 }
 
-UsvAutonomyPanel::~UsvAutonomyPanel() {timer_->stop();}
+UsvAutonomyPanel::~UsvAutonomyPanel()
+{
+  timer_->stop();
+  publishRoutePreview(true);
+}
 
 void UsvAutonomyPanel::onInitialize()
 {
@@ -377,6 +390,7 @@ void UsvAutonomyPanel::bind()
     namespace_edit_->setText(namespace_);
     response_->setText("命名空间无效，仍连接: " + namespace_); return;
   }
+  publishRoutePreview(true);  // Retire the old topic before changing vessel/node.
   if (namespace_ != value) {goals_->setRowCount(0); suspended_->clear(); task_id_->clear();}
   namespace_ = value;
   namespace_edit_->setText(value);
@@ -387,6 +401,9 @@ void UsvAutonomyPanel::bind()
   auto options = rclcpp::NodeOptions().use_global_arguments(false);
   node_ = std::make_shared<rclcpp::Node>(
     "rviz_usv_panel_" + QUuid::createUuid().toString(QUuid::Id128).left(8).toStdString(), options);
+  route_preview_pub_ = node_->create_publisher<visualization_msgs::msg::MarkerArray>(
+    (prefix() + "/autonomy/draft_route").toStdString(), rclcpp::QoS(1).transient_local());
+  publishRoutePreview();
   manager_ = node_->create_client<Manage>((prefix() + "/autonomy/manage").toStdString());
   reset_ = node_->create_client<Reset>((prefix() + "/autonomy/reset_safety").toStdString());
   for (size_t i = 0; i < kTests.size(); ++i) {
@@ -443,12 +460,84 @@ bool UsvAutonomyPanel::fresh() const
 
 void UsvAutonomyPanel::addWaypoint(double x, double y, double yaw, double speed)
 {
+  const QSignalBlocker updating(goals_);
   const int row = goals_->rowCount();
   goals_->insertRow(row);
   const std::array<double, 4> values = {x, y, yaw, speed};
   for (int column = 0; column < 4; ++column) {
     goals_->setItem(row, column, new QTableWidgetItem(QString::number(values[column], 'g', 12)));
   }
+  publishRoutePreview();
+}
+
+void UsvAutonomyPanel::publishRoutePreview(bool clear)
+{
+  if (!route_preview_pub_ || !rclcpp::ok()) {return;}
+  using Marker = visualization_msgs::msg::Marker;
+  visualization_msgs::msg::MarkerArray snapshot;
+  Marker reset;
+  reset.header.frame_id = frame_.toStdString();
+  reset.action = Marker::DELETEALL;
+  snapshot.markers.push_back(reset);
+  std::vector<std::array<double, 4>> waypoints;
+  if (!clear) {
+    for (int row = 0; row < goals_->rowCount(); ++row) {
+      std::array<double, 4> values{};
+      bool valid = true;
+      for (int col = 0; col < 4; ++col) {
+        bool ok = false;
+        if (goals_->item(row, col)) {values[col] = goals_->item(row, col)->text().toDouble(&ok);}
+        valid = valid && ok && std::isfinite(values[col]);
+      }
+      if (!valid || values[3] < 0.) {
+        waypoints.clear();  // Never connect across an invalid/partially edited row.
+        break;
+      }
+      waypoints.push_back(values);
+    }
+  }
+  auto marker = [&](const std::string & ns, int id, int type) {
+      Marker value;
+      // Zero stamp uses the latest TF, independent of RViz's wall/sim clock.
+      value.header.frame_id = frame_.toStdString();
+      value.ns = ns; value.id = id; value.type = type; value.action = Marker::ADD;
+      value.pose.orientation.w = 1.;
+      value.color.r = 1.f; value.color.g = .65f; value.color.b = .1f; value.color.a = 1.f;
+      value.lifetime.sec = 2;  // Also expire if RViz/panel disappears without cleanup.
+      return value;
+    };
+  if (!waypoints.empty()) {
+    auto line = marker("draft_route", 0, Marker::LINE_STRIP);
+    line.scale.x = .3;
+    auto points = marker("draft_points", 0, Marker::SPHERE_LIST);
+    points.scale.x = points.scale.y = points.scale.z = 1.2;
+    points.color.r = .1f; points.color.g = .9f; points.color.b = 1.f;
+    for (size_t index = 0; index < waypoints.size(); ++index) {
+      const auto & waypoint = waypoints[index];
+      geometry_msgs::msg::Point position;
+      position.x = waypoint[0]; position.y = waypoint[1]; position.z = .8;
+      line.points.push_back(position);
+      points.points.push_back(position);
+      auto label = marker("draft_labels", static_cast<int>(index), Marker::TEXT_VIEW_FACING);
+      label.pose.position = position; label.pose.position.z = 3.;
+      label.scale.z = 2.;
+      label.color.r = label.color.g = label.color.b = 1.f;
+      label.text = std::to_string(index + 1);
+      snapshot.markers.push_back(label);
+      auto heading = marker("draft_headings", static_cast<int>(index), Marker::ARROW);
+      heading.pose.position = position;
+      const double yaw = waypoint[2] * std::acos(-1.) / 180.;
+      heading.pose.orientation.z = std::sin(yaw / 2.);
+      heading.pose.orientation.w = std::cos(yaw / 2.);
+      heading.scale.x = 3.; heading.scale.y = heading.scale.z = .5;
+      snapshot.markers.push_back(heading);
+    }
+    if (loop_->isChecked() && waypoints.size() > 1) {line.points.push_back(line.points.front());}
+    if (waypoints.size() > 1) {snapshot.markers.push_back(line);}
+    snapshot.markers.push_back(points);
+  }
+  route_preview_pub_->publish(snapshot);
+  route_preview_sent_ = std::chrono::steady_clock::now();
 }
 
 void UsvAutonomyPanel::collect(const geometry_msgs::msg::PoseStamped & pose)
@@ -471,6 +560,13 @@ void UsvAutonomyPanel::manage(const std::string & command, const std::string & m
     response_->setText("请先连接所填写的船舶命名空间"); return;
   }
   if (!fresh() || pending_ != Pending::NONE || !manager_->service_is_ready()) {return;}
+  if (command == "start" && mode == "NAVIGATION" &&
+    ((!state_.mode.empty() && state_.mode != "NAVIGATION") ||
+    state_.phase == "TRANSITIONING" || state_.phase == "RECOVERING"))
+  {
+    response_->setText("请先点击 NAVIGATION，等待模式切换完成后再启动导航；待用航点已保留");
+    return;
+  }
   auto request = std::make_shared<Manage::Request>();
   request->command = command;
   request->request_id = uniqueId("rviz").toStdString();
@@ -567,6 +663,9 @@ void UsvAutonomyPanel::poll()
     return;
   }
   rclcpp::spin_some(node_);
+  if (std::chrono::steady_clock::now() - route_preview_sent_ > std::chrono::milliseconds(500)) {
+    publishRoutePreview();
+  }
   using namespace std::chrono_literals;
   if (pending_ == Pending::MANAGE && management_future_.wait_for(0s) == std::future_status::ready) {
     auto result = management_future_.get();
@@ -617,9 +716,17 @@ void UsvAutonomyPanel::render()
   for (auto widget : management_buttons_) {
     bool enabled = ready;
     const auto name = widget->objectName();
-    if (name == "start_navigation") {enabled = enabled && goals_->rowCount() > 0;}
+    if (name == "start_navigation") {
+      enabled = enabled && goals_->rowCount() > 0 &&
+        (state_.mode.empty() || state_.mode == "NAVIGATION") &&
+        state_.phase != "TRANSITIONING" && state_.phase != "RECOVERING";
+      widget->setToolTip("请先选择 NAVIGATION 并等待模式切换完成；取点只编辑待用航点");
+    }
     if (name == "pause_task" || name == "resume_task" || name == "stop_task") {
       enabled = enabled && !state_.task_id.empty() && state_.user_intent != "END";
+      if (name == "resume_task" && state_.mode == "NAVIGATION" && state_.waypoint_count == 0) {
+        enabled = false;
+      }
     }
     if (name == "reset_fault") {enabled = enabled && !state_.task_id.empty();}
     if (name == "resume_stored") {enabled = enabled && !suspended_->currentText().trimmed().isEmpty();}

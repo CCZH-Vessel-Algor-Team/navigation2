@@ -225,7 +225,15 @@ def test_monitor_is_not_managed_by_a_nav2_lifecycle_manager():
     for launch_path in PACKAGE_ROOT.parent.glob('**/*.launch.py'):
         source = launch_path.read_text(encoding='utf-8')
         if 'nav2_lifecycle_manager' in source or 'lifecycle_manager' in source:
-            assert 'maritime_situation_monitor' not in source
+            # A normal monitor can coexist with a lifecycle manager in one
+            # deployment. Only its membership in node_names would be wrong.
+            for node in ast.walk(ast.parse(source)):
+                if not isinstance(node, ast.Dict):
+                    continue
+                for key, value in zip(node.keys, node.values):
+                    if isinstance(key, ast.Constant) and key.value == 'node_names':
+                        assert 'maritime_situation_monitor' not in ast.unparse(value)
+                        assert 'stand_on_situation_monitor' not in ast.unparse(value)
 
 
 def test_node_uses_pure_builder_and_parameterized_topics():

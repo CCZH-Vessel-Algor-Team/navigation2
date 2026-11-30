@@ -71,6 +71,9 @@ ros2 service call /usv_1/autonomy/manage usv_interfaces/srv/ManageMission \
 
 - `start`/`switch`: 202 acknowledges an accepted transition, not physical task
   completion. Watch the state and `task_progress` for activation/completion.
+  Navigation goals do not implicitly leave HOLD (including legacy goal inputs).
+  Select NAVIGATION explicitly and wait for old-execution cleanup before starting
+  a navigation task. RViz goals in HOLD only edit draft waypoints.
 - `pause`/`resume`: explicit user intent. Automatic risk/health recovery never
   writes RUN intent over a manual pause.
   Resume returns 409 with concrete admission/exit obstacles, or 202 while an
@@ -82,8 +85,10 @@ ros2 service call /usv_1/autonomy/manage usv_interfaces/srv/ManageMission \
 - `resume_navigation`: switches to the navigation route saved when entering
   HOLD in PAUSE, preserving goals/progress/budgets. Explicit `resume` is required
   before it executes. Falls back to the latest resumable
-  navigation task for older records; refuses 409 if no route exists. Creating
-  a new route remains an explicit start, not an effect of the mode button.
+  navigation task for older records. If no resumable source exists, selects a
+  paused, empty navigation context instead of resuming an unrelated route.
+  This context cannot Continue; set a goal or start a new route after selection.
+  Creating a runnable route remains an explicit start, not an effect of the mode button.
 - Switching back to an existing HOLD associated with that navigation task selects
   it in PAUSE, preserving options, return count, elapsed time and budget, but
   explicitly updates the anchor from this mode-entry request. `use_current_pose`
@@ -96,6 +101,10 @@ ros2 service call /usv_1/autonomy/manage usv_interfaces/srv/ManageMission \
 
 An independent child Action GetResult watcher continues collecting terminal
 results after BT halt, using exact UUID and execution/attempt/epoch identities.
+The sender reserves and registers the actual wire UUID before sending the goal,
+so collection does not depend on the BT receiving the SendGoal acknowledgement.
+UNKNOWN results and UUID-specific cancellation are retried at bounded intervals
+to cover a goal accepted after its BT acknowledgement deadline or an early cancel.
 Unknown results and cancellation acknowledgements are not exit evidence.
 If registration acknowledgement times out before `async_send_goal` was called,
 the sender reports exact `not_sent` evidence; an accepted Goal cannot be retired
@@ -131,6 +140,30 @@ result acknowledges management (202/200); physical completion is reported on
 `task_progress`. Use the v2 management API when boot fencing is required.
 
 ## HOLD and safety
+
+### Stand-on route / physical occupancy separation
+
+`left_crossing_stand_on=true` no longer hides the selected target from the
+public global costmap. `TSProjectionLayer` always renders tracked occupancy;
+the legacy `stand_on_policy_topic` parameter is accepted but has no masking effect.
+
+On stand-on entry, mission freezes the latest approved normal-navigation `plan`
+for that task/leg/lap and target. `StandOnPath` retrieves it through the
+execution/attempt/epoch-scoped `autonomy/stand_on_path` service. The stand-on trees
+follow that geometry without periodic GridBased replanning or an obstacle-free
+copy of the map. VIA intermediate-point confirmations remain active.
+
+An initial reference must be no older than `stand_on_path_max_age` (default 10 wall
+seconds), finite, in the expected frame and end at the selected goal. If absent
+or mismatched, `stand_on_reference` inhibits motion; no straight-line fallback is
+invented. The frozen route is not reused for another task, lap, REQUIRED leg or
+target. A retry may trim a traversed prefix, never create a new bypass segment.
+
+Public static/dynamic obstacles, local-controller footprint collision checks,
+independent radar protection, authority/health admission and maritime
+wait/takeover remain in force. A new obstacle on the frozen route can stop
+execution rather than silently reroute during stand-on. This simulation policy
+is not a certification of full COLREGS or real-vessel collision avoidance.
 
 Regular safety and independent emergency protection publish separate
 constraints. The task service and final gate merge them by capability
@@ -178,7 +211,8 @@ An open recovery interval at an unclean restart is marked budget-uncertain;
 it cannot silently become zero. A new explicit task or a separately reviewed
 budget-reconciliation procedure is needed. `reset_fault` does not hide it.
 
-Workspace scripts `build_autonomy_v2.sh`, `test_autonomy_v2.sh` and
-`report_autonomy_v2.py` build, verify and export the journal. The workspace's
-`docs/usv_behavior_tree_design/bt-status/实施记录.md` records exact validation
-and deployment limitations for this implementation.
+In the modular `feat/bt-v2` workspace, scripts `build_bt_v2.sh`, `test_bt_v2.sh`
+and `report_autonomy_v2.py` build, verify and export the journal.
+`usv_bringup/docs/BT_V2_MIGRATION.md` records the integration, verification
+scope and deployment limitations. The system entry is
+`ros2 launch usv_bringup system.launch.py`; do not also start the legacy CCS stack.

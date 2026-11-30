@@ -3,13 +3,11 @@
     <RecoveryNode number_of_retries="12" name="BoundedStandOnRecovery">
       <Sequence>
         <NavigationContract operation="begin"/>
+        <StandOnPath path="{path}"/>
         <PipelineSequence>
           <RateController hz="0.333">
-            <Sequence>
-              <RemovePassedGoals input_goals="{goals}" output_goals="{goals}"
-                radius="{usv_via_radius}" global_frame="{usv_global_frame}" robot_base_frame="{usv_robot_frame}"/>
-              <ComputePathThroughPoses goals="{goals}" path="{path}" planner_id="GridBased"/>
-            </Sequence>
+            <RemovePassedGoals input_goals="{goals}" output_goals="{goals}"
+              radius="{usv_via_radius}" global_frame="{usv_global_frame}" robot_base_frame="{usv_robot_frame}"/>
           </RateController>
           <FollowPath path="{path}" controller_id="FollowPath"/>
         </PipelineSequence>

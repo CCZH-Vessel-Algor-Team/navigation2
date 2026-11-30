@@ -78,6 +78,7 @@ set(dependencies
   rviz_rendering
   std_msgs
   tf2_geometry_msgs
+  visualization_msgs
   usv_interfaces
   std_srvs
 )
@@ -126,7 +127,7 @@ if(USV_PANEL_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
   ament_add_gtest(test_usv_autonomy_panel test/test_usv_autonomy_panel.cpp SKIP_LINKING_MAIN_LIBRARIES)
   target_link_libraries(test_usv_autonomy_panel ${library_name} Qt5::Test)
-  ament_target_dependencies(test_usv_autonomy_panel rclcpp usv_interfaces std_srvs pluginlib rviz_common)
+  ament_target_dependencies(test_usv_autonomy_panel rclcpp usv_interfaces std_srvs pluginlib rviz_common visualization_msgs)
   install(TARGETS test_usv_autonomy_panel DESTINATION lib/${PROJECT_NAME})
 endif()
 
@@ -141,6 +142,7 @@ ament_export_dependencies(
   rclcpp
   usv_interfaces
   std_srvs
+  visualization_msgs
 )
 
 ament_package()

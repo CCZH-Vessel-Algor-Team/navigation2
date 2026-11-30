@@ -20,6 +20,7 @@
 #include "rclcpp/rclcpp.hpp"
 #include "geometry_msgs/msg/pose_stamped.hpp"
 #include "std_srvs/srv/set_bool.hpp"
+#include "visualization_msgs/msg/marker_array.hpp"
 #include "usv_interfaces/msg/autonomy_state.hpp"
 #include "usv_interfaces/msg/gate_state.hpp"
 #include "usv_interfaces/msg/maritime_rule_decision.hpp"
@@ -54,6 +55,7 @@ private:
   bool fresh() const;
   void addWaypoint(double x, double y, double yaw, double speed);
   void collect(const geometry_msgs::msg::PoseStamped & pose);
+  void publishRoutePreview(bool clear = false);
   void manage(const std::string & command, const std::string & mode = "");
   void resetSafety();
   void test(size_t index, bool value);
@@ -115,6 +117,8 @@ private:
   rclcpp::Subscription<usv_interfaces::msg::GateState>::SharedPtr gate_sub_;
   rclcpp::Subscription<usv_interfaces::msg::MaritimeRuleDecision>::SharedPtr maritime_sub_;
   rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr goal_sub_;
+  rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr route_preview_pub_;
+  std::chrono::steady_clock::time_point route_preview_sent_;
   std::shared_future<Manage::Response::SharedPtr> management_future_;
   std::shared_future<Reset::Response::SharedPtr> reset_future_;
   std::shared_future<Test::Response::SharedPtr> test_future_;

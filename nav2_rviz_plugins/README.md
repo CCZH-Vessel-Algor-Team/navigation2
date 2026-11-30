@@ -12,6 +12,21 @@ panel. With `Managed Task: true`, the original G goal tool, waypoint controls
 and Pause/Resume/Cancel use ManageMission rather than direct navigation Actions.
 The additional U goal tool publishes `/<vessel>/autonomy/goal_pose` as a draft.
 
+## Draft route preview
+
+Collected/manual waypoints appear as cyan points with numbered labels and orange
+heading arrows. An orange line connects them in table order; the Loop option
+connects the last point back to the first. This is an editing preview, **not an
+obstacle-avoiding planned path**, and never sends a task or switches out of HOLD.
+
+The default generated RViz configuration adds `Draft Route (waypoints, not planned)`.
+For a custom configuration, add a **MarkerArray** display on
+`/<vessel>/autonomy/draft_route` with **Transient Local**, **Reliable**, depth **1**.
+The complete snapshot is refreshed while the panel is open, including for late
+subscribers. Table edits/removals, Clear, and vessel changes clear obsolete markers;
+an invalid row hides the preview instead of drawing across it. Closing the panel
+clears its preview, with a short marker lifetime as fallback.
+
 ## Usage
 
 1. Wait for task state/services and FCU authority. With `authority_source=cc_state`,

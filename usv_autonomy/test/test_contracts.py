@@ -199,8 +199,12 @@ def test_navigation_mode_switch_restores_source_route_across_restart(lifecycle):
     assert c2.manage('stop', 'mission', request_id='end-source')[0]
     assert c2.manage('resume_task', 'hold', request_id='select-hold')[0]
     c2.tick()
-    assert c2.manage('resume_navigation', request_id='source-ended')[1] == 409
-    assert c2.task['id'] == 'hold'  # Never silently substitute the unrelated newer route.
+    assert c2.manage('resume_navigation', request_id='source-ended')[0]
+    acknowledge_stop(c2)
+    c2.tick()
+    assert c2.task['spec']['mode'] == 'NAVIGATION' and not c2.task['spec']['goals']
+    assert c2.task['id'] != 'newer'  # Never silently substitute the unrelated newer route.
+    assert c2.task['intent'] == 'PAUSE'
 
 
 def test_mode_round_trip_selects_paused_context_and_requires_continue(lifecycle):
@@ -262,12 +266,52 @@ def test_manual_hold_reanchor_same_task_is_paused_and_idempotent(lifecycle):
     assert store.tasks()['hold-one']['hold_anchor'] == manual['hold']['anchor']
 
 
-def test_navigation_mode_without_saved_route_does_not_replace_hold(lifecycle):
+def test_navigation_mode_without_saved_route_selects_paused_empty_context(lifecycle):
     c, _, _ = lifecycle
     assert c.manage('stop', 'mission', request_id='finish-route')[0]
     assert c.manage('switch', 'hold', {'mode': 'HOLD', 'goals': [], 'hold': {}}, 'hold')[0]
-    assert c.manage('resume_navigation', request_id='navigation-button')[1] == 409
-    assert c.task['id'] == 'hold' and c.task['intent'] == 'RUN'
+    assert c.manage('resume_navigation', request_id='navigation-button')[0]
+    acknowledge_stop(c)
+    c.tick()
+    assert c.task['spec']['mode'] == 'NAVIGATION' and not c.task['spec']['goals']
+    assert c.task['intent'] == 'PAUSE' and not c.runnable()
+    assert c.manage('resume', c.task['id'], request_id='empty-resume')[1] == 409
+
+
+@pytest.mark.parametrize('command', ['start', 'switch', 'resume_task'])
+def test_navigation_goal_cannot_switch_hold_implicitly(lifecycle, command):
+    c, _, store = lifecycle
+    route = c.task
+    assert c.manage('switch', 'hold', dict(mode='HOLD', goals=[], hold={}), 'enter-hold')[0]
+    hold = c.task
+    before = store.tasks()
+    args = ('mission', None) if command == 'resume_task' else ('new-route', route['spec'])
+    result = c.manage(command, *args, request_id='implicit-navigation')
+    assert result[1] == 409 and 'NAVIGATION' in result[2]
+    assert c.task is hold and c.task['intent'] == 'RUN'
+    assert store.tasks() == before and c.pending_task is None
+
+
+def test_explicit_navigation_selection_waits_for_hold_exit_before_goal_admission(lifecycle):
+    c, _, _ = lifecycle
+    spec = c.task['spec']
+    assert c.manage('switch', 'hold', dict(mode='HOLD', goals=[], hold={}), 'enter-hold')[0]
+    begin(c)
+    old = c.execution, c.attempt, c.epoch
+    assert c.navigation_control('register', *old, 'follow_path:hold') == SUCCESS
+    assert c.manage('resume_navigation', request_id='navigation-button')[0]
+    assert not c.permitted and c.task['id'] == 'hold'
+    assert c.manage('start', 'new-route', spec, 'too-early')[1] == 409
+    acknowledge_stop(c)
+    c.tick()
+    assert c.task['id'] == 'hold'  # Outer/producer/gate are not child exit.
+    c.navigation_control('terminal', *old, 'follow_path:hold')
+    acknowledge_stop(c)
+    c.tick()
+    assert c.task['spec']['mode'] == 'NAVIGATION' and c.task['intent'] == 'PAUSE'
+    assert not c.execution and not c.permitted
+    assert c.manage('start', 'new-route', spec, 'new-goal')[0]
+    assert c.task['id'] == 'new-route' and c.task['intent'] == 'RUN'
 
 
 def test_retry_reservation_is_idempotent_across_pause_and_restart(lifecycle):

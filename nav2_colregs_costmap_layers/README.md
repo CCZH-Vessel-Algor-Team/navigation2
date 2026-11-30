@@ -1,5 +1,15 @@
 # PerceivedObstacleLayer
 
+## TSProjectionLayer and stand-on
+
+Tracked ships remain lethal in the public costmap under all maritime policies.
+`stand_on_policy_topic` is retained only for old configuration compatibility;
+it cannot suppress a selected target. The managed stand-on navigation trees keep
+a pre-encounter reference route instead of clearing obstacles from the map.
+Static/perceived layers and local collision protection are not exempted.
+
+## Perceived obstacles
+
 `nav2_colregs_costmap_layers::PerceivedObstacleLayer` consumes
 `usv_interfaces/msg/TrackedObstacleList` on `/tracked_obstacles`. It marks cells
 intersecting each object's circular footprint as lethal. Put the plugin before
