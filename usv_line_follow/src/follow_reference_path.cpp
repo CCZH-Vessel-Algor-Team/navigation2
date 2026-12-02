@@ -1,3 +1,4 @@
+#include <functional>
 #include <sstream>
 #include <string>
 
@@ -23,6 +24,9 @@ bool FollowReferencePathNavigator::configure(
     "line_follow/reference_path", rclcpp::QoS(1).transient_local());
   execution_pub_ = node->create_publisher<nav_msgs::msg::Path>(
     "line_follow/execution_path", rclcpp::QoS(1).transient_local());
+  mode_sub_ = node->create_subscription<usv_interfaces::msg::AutonomyState>(
+    "autonomy/state", 10,
+    std::bind(&FollowReferencePathNavigator::onMode, this, std::placeholders::_1));
   return true;
 }
 
@@ -99,6 +103,9 @@ void FollowReferencePathNavigator::goalCompleted(
     result->message = "Stopped and requested manual mode.";
     return;
   }
+  if (final_bt_status == nav2_behavior_tree::BtStatus::CANCELED) {
+    publishEmptyPaths();
+  }
   if (final_bt_status == nav2_behavior_tree::BtStatus::SUCCEEDED) {
     result->error_code = ActionT::Result::SUCCESS;
     result->message = "Reference path completed.";
@@ -165,6 +172,36 @@ void FollowReferencePathNavigator::onPreempt(ActionT::Goal::ConstSharedPtr goal)
   RCLCPP_WARN(
     logger_,
     "Rejecting preemption that changes the line-follow behavior tree.");
+}
+
+void FollowReferencePathNavigator::publishEmptyPaths()
+{
+  nav_msgs::msg::Path empty;
+  empty.header.frame_id = feedback_utils_.global_frame;
+  empty.header.stamp = clock_->now();
+  if (reference_pub_ && reference_pub_->is_activated()) {
+    reference_pub_->publish(empty);
+  }
+  if (execution_pub_ && execution_pub_->is_activated()) {
+    execution_pub_->publish(empty);
+  }
+}
+
+void FollowReferencePathNavigator::onMode(
+  const usv_interfaces::msg::AutonomyState::SharedPtr message)
+{
+  if (autonomy_mode_.empty()) {
+    autonomy_mode_ = message->mode;
+    return;
+  }
+  if (message->mode == autonomy_mode_) {
+    return;
+  }
+  const std::string previous = autonomy_mode_;
+  autonomy_mode_ = message->mode;
+  if (previous == "SURVEY") {
+    publishEmptyPaths();
+  }
 }
 
 void FollowReferencePathNavigator::initializeGoal(ActionT::Goal::ConstSharedPtr goal)

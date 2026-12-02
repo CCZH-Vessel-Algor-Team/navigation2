@@ -22,6 +22,7 @@
 #include "rclcpp/rclcpp.hpp"
 #include "rclcpp_action/rclcpp_action.hpp"
 #include "std_msgs/msg/string.hpp"
+#include "usv_interfaces/msg/autonomy_state.hpp"
 #include "std_srvs/srv/set_bool.hpp"
 #include "visualization_msgs/msg/marker_array.hpp"
 #include "tf2/utils.h"
@@ -298,6 +299,11 @@ private:
     history_path_pub_ = node_->create_publisher<nav_msgs::msg::Path>(
       "line_follow/history_path", latched);
     history_path_.header.frame_id = global_frame_;
+    mode_sub_ = node_->create_subscription<usv_interfaces::msg::AutonomyState>(
+      "autonomy/state", 10,
+      [this](const usv_interfaces::msg::AutonomyState::SharedPtr message) {
+        onMode(message->mode);
+      });
     initialized_ = true;
     RCLCPP_INFO(
       node_->get_logger(),
@@ -722,6 +728,47 @@ private:
     setControllerParams(desired, angle);
     RCLCPP_INFO(
       node_->get_logger(), "Line-follow mode %s, forward distance %.1f m", mode, desired);
+  }
+
+  void onMode(const std::string & mode)
+  {
+    if (autonomy_mode_.empty()) {
+      autonomy_mode_ = mode;
+      return;
+    }
+    if (mode == autonomy_mode_) {
+      return;
+    }
+    const std::string previous = autonomy_mode_;
+    autonomy_mode_ = mode;
+    if (previous == "SURVEY") {
+      clearDisplays();
+    }
+  }
+
+  void clearDisplays()
+  {
+    if (!initialized_) {
+      return;
+    }
+    nav_msgs::msg::Path empty;
+    empty.header.frame_id = global_frame_;
+    empty.header.stamp = rclcpp::Time(0, 0, RCL_ROS_TIME);
+    for (const auto & publisher : {planned_path_pub_, smoothed_path_pub_, history_path_pub_}) {
+      if (publisher) {
+        publisher->publish(empty);
+      }
+    }
+    history_path_.poses.clear();
+    history_path_.header = empty.header;
+    if (rejoin_pub_) {
+      visualization_msgs::msg::Marker marker;
+      marker.header = empty.header;
+      marker.action = visualization_msgs::msg::Marker::DELETEALL;
+      visualization_msgs::msg::MarkerArray array;
+      array.markers.push_back(marker);
+      rejoin_pub_->publish(array);
+    }
   }
 
   void publishDebugPath(
@@ -1197,6 +1244,8 @@ private:
   rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr planned_path_pub_;
   rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr smoothed_path_pub_;
   rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr history_path_pub_;
+  rclcpp::Subscription<usv_interfaces::msg::AutonomyState>::SharedPtr mode_sub_;
+  std::string autonomy_mode_;
   nav_msgs::msg::Path history_path_;
   bool rejoin_marker_visible_{false};
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr mode_pub_;

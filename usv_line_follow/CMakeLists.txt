@@ -24,6 +24,7 @@ find_package(visualization_msgs REQUIRED)
 find_package(pluginlib REQUIRED)
 find_package(ament_index_cpp REQUIRED)
 find_package(usv_nav_msgs REQUIRED)
+find_package(usv_interfaces REQUIRED)
 
 set(dependencies
   rclcpp
@@ -44,6 +45,7 @@ set(dependencies
   pluginlib
   ament_index_cpp
   usv_nav_msgs
+  usv_interfaces
 )
 
 add_library(usv_line_follow_bt_node SHARED src/line_follow_update_action.cpp)

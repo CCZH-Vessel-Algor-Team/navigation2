@@ -10,6 +10,7 @@
 #include "nav_msgs/msg/path.hpp"
 #include "rclcpp_lifecycle/lifecycle_publisher.hpp"
 #include "std_msgs/msg/string.hpp"
+#include "usv_interfaces/msg/autonomy_state.hpp"
 
 namespace usv_line_follow
 {
@@ -43,12 +44,16 @@ protected:
 
   void initializeGoal(ActionT::Goal::ConstSharedPtr goal);
   void rememberProgress();
+  void publishEmptyPaths();
+  void onMode(const usv_interfaces::msg::AutonomyState::SharedPtr message);
   std::string pathSignature(const nav_msgs::msg::Path & path) const;
 
   rclcpp::Time start_time_;
   bool require_managed_execution_{false};
   rclcpp_lifecycle::LifecyclePublisher<nav_msgs::msg::Path>::SharedPtr reference_pub_;
   rclcpp_lifecycle::LifecyclePublisher<nav_msgs::msg::Path>::SharedPtr execution_pub_;
+  rclcpp::Subscription<usv_interfaces::msg::AutonomyState>::SharedPtr mode_sub_;
+  std::string autonomy_mode_;
   int epoch_{0};
   std::string saved_signature_;
   double saved_along_{0.0};

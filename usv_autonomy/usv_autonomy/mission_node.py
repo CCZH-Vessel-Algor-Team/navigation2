@@ -33,10 +33,11 @@ from .lifecycle import Coordinator, FAILURE, SUCCESS, RUNNING, identity, validat
 from .ros_helpers import duration, fresh_stamp, observation_age, pose_dict, pose_message, seconds, bounded_call
 from .store import Store
 from .child_results import ChildResults
+from .display_clear import clear_rejoin_marker, paths_to_clear
 from .hold_visualization import hold_markers
 from .stand_on_path import StandOnRoute
 from .survey_journal import SurveyJournal
-from visualization_msgs.msg import MarkerArray
+from visualization_msgs.msg import Marker, MarkerArray
 from rclpy.qos import QoSProfile, DurabilityPolicy
 
 
@@ -168,6 +169,16 @@ class Mission(Node):
         self.hold_marker_pub = self.create_publisher(MarkerArray, 'autonomy/hold_region',
             QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.hold_marker_time = float('-inf')
+        latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self.path_clear_pubs = {
+            topic: self.create_publisher(NavPath, topic, 1 if topic == 'plan' else latched)
+            for topic in ('plan',) + (
+                'line_follow/reference_path', 'line_follow/execution_path',
+                'line_follow/planned_path', 'line_follow/smoothed_path',
+                'line_follow/history_path')}
+        self.rejoin_clear_pub = self.create_publisher(
+            MarkerArray, 'line_follow/rejoin_marker', latched)
+        self.shown_mode = None
         self.permit_pub = self.create_publisher(MotionPermit, 'autonomy/permit', 1)
         self.progress_pub = self.create_publisher(TaskProgress, 'task_progress', 10)
         self.create_service(ManageMission, 'autonomy/manage', self.manage)
@@ -1144,6 +1155,28 @@ class Mission(Node):
                 progress.state = progress.STATE_PAUSED
             progress.status_text = state.phase + ': ' + state.reason
             self.progress_pub.publish(progress)
+        self._clear_paths_on_mode_change(state.mode)
+
+    def _clear_paths_on_mode_change(self, mode):
+        previous = self.shown_mode
+        self.shown_mode = mode
+        if previous is None or previous == mode:
+            return
+        stamp = self.get_clock().now().to_msg()
+        for topic in paths_to_clear(previous):
+            path = NavPath()
+            path.header.frame_id = self.frame
+            path.header.stamp = stamp
+            self.path_clear_pubs[topic].publish(path)
+        if clear_rejoin_marker(previous):
+            marker = Marker()
+            marker.header.frame_id = self.frame
+            marker.header.stamp = stamp
+            marker.action = Marker.DELETEALL
+            array = MarkerArray()
+            array.markers.append(marker)
+            self.rejoin_clear_pub.publish(array)
+        self.get_logger().info('cleared %s path display on switch to %s' % (previous, mode))
 
 
 def main(args=None):
