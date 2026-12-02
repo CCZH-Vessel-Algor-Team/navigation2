@@ -1,0 +1,7 @@
+<library path="usv_line_follow_navigator">
+  <class name="usv_line_follow/FollowReferencePathNavigator"
+         type="usv_line_follow::FollowReferencePathNavigator"
+         base_class_type="nav2_bt_navigator::NavigatorPlugin">
+    <description>Follow a stored reference path from an external navigator plugin.</description>
+  </class>
+</library>

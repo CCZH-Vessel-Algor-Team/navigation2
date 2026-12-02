@@ -8,8 +8,10 @@ from time import monotonic
 
 import rclpy
 from action_msgs.msg import GoalStatus
+from geometry_msgs.msg import PoseStamped, Quaternion
 from nav2_msgs.action import NavigateToPose, NavigateThroughPoses
 from nav_msgs.msg import Odometry, Path as NavPath
+from usv_nav_msgs.action import FollowReferencePath
 from lifecycle_msgs.srv import GetState
 from lifecycle_msgs.msg import State as LifecycleState
 from rclpy.action import ActionClient, ActionServer, CancelResponse, GoalResponse
@@ -17,7 +19,7 @@ from rclpy.clock import Clock, ClockType
 from rclpy.node import Node
 from rclpy.callback_groups import ReentrantCallbackGroup, MutuallyExclusiveCallbackGroup
 from rcl_interfaces.msg import ParameterDescriptor
-from std_msgs.msg import Bool
+from std_msgs.msg import Bool, String
 from std_srvs.srv import SetBool
 from tf2_ros import Buffer, TransformListener, TransformException
 from usv_interfaces.action import ManageTask, ExecuteAutoTask
@@ -33,8 +35,35 @@ from .store import Store
 from .child_results import ChildResults
 from .hold_visualization import hold_markers
 from .stand_on_path import StandOnRoute
+from .survey_journal import SurveyJournal
 from visualization_msgs.msg import MarkerArray
 from rclpy.qos import QoSProfile, DurabilityPolicy
+
+
+def _yaw_quaternion(yaw: float) -> Quaternion:
+    quaternion = Quaternion()
+    quaternion.z = math.sin(yaw * 0.5)
+    quaternion.w = math.cos(yaw * 0.5)
+    return quaternion
+
+
+def _lawnmower(length: float, spacing: float, legs: int, start_x: float, start_y: float):
+    points = []
+
+    def add(point):
+        if not points or points[-1] != point:
+            points.append(point)
+
+    for index in range(int(legs)):
+        y = start_y + index * spacing
+        east = index % 2 == 0
+        x0 = start_x if east else start_x + length
+        x1 = start_x + length if east else start_x
+        if points:
+            add((points[-1][0], y))
+        add((x0, y))
+        add((x1, y))
+    return points
 
 
 class Mission(Node):
@@ -85,8 +114,24 @@ class Mission(Node):
         self.create_service(ResetSafetyLatch, 'autonomy/internal/reset_maritime', self.reset_maritime,
                             callback_group=MutuallyExclusiveCallbackGroup())
         self.via_radius = param('via_radius', 8.0)
+        self.survey_defaults = {
+            'leg_length_m': float(param('survey.leg_length_m', 300.0)),
+            'lane_spacing_m': float(param('survey.lane_spacing_m', 50.0)),
+            'leg_count': int(param('survey.leg_count', 3)),
+            'start_x': float(param('survey.start_x', 0.0)),
+            'start_y': float(param('survey.start_y', 0.0)),
+            'desired_speed': float(param('survey.desired_speed', 1.0)),
+            'blockage_policy': int(param('survey.blockage_policy', 0)),
+            'wait_timeout_sec': float(param('survey.wait_timeout_sec', 45.0)),
+            'cross_track_tolerance': float(param('survey.cross_track_tolerance', 8.0)),
+            'approach_enabled': bool(param('survey.approach_enabled', True)),
+            'approach_start_tol_m': float(param('survey.approach_start_tol_m', 5.0)),
+        }
+        self.survey_journal = SurveyJournal(param('survey.journal_root', '~/.ros/survey_journals'))
+        self.survey_summary_pub = self.create_publisher(String, 'survey/summary', 1)
         self.nav = ActionClient(self, NavigateToPose, 'navigate_to_pose')
         self.nav_many = ActionClient(self, NavigateThroughPoses, 'navigate_through_poses')
+        self.survey = ActionClient(self, FollowReferencePath, 'follow_reference_path')
         self.child_results = ChildResults(self, self.core)
         self.backend_client = self.create_client(GetState, 'bt_navigator/get_state')
         self.backend_future = None
@@ -96,6 +141,12 @@ class Mission(Node):
         self.nav_handle = None
         self.cancel_sent = False
         self.nav_result = None
+        self.survey_handle = None
+        self.survey_cancel_sent = False
+        self.survey_result = None
+        self.survey_result_code = None
+        self.survey_feedback = {}
+        self.survey_path = None
         self.goal_data = None
         self.navigation_started = None
         self.hold_clock_task = None
@@ -131,6 +182,7 @@ class Mission(Node):
         self.create_subscription(ExecutionEvidence, 'autonomy/producer', self.producer, 10)
         self.create_subscription(GateState, 'autonomy/gate_state', self.gate, 1)
         self.create_subscription(Bool, 'autonomy/bt_heartbeat', self.bt_heartbeat, 1)
+        self.create_subscription(String, 'line_follow/event', self.line_follow_event, 20)
         if self.declare_parameter('enable_simulation_tests', False,
                 descriptor=ParameterDescriptor(read_only=True)).value:
             self.create_subscription(Bool, 'autonomy/test_maritime_wait',
@@ -310,7 +362,26 @@ class Mission(Node):
                 # Capture at mode selection, not at Continue / first BT tick.
                 h['anchor'] = dict(frame=self.frame, position=list(self.pose),
                                    orientation=[0.0, 0.0, 0.0, 1.0])
-        return dict(mode=mode, goals=data, hold=h)
+        survey = dict(self.survey_defaults)
+        if mode == 'SURVEY' and data:
+            survey['path_from_goals'] = True
+        return dict(mode=mode, goals=data, hold=h, survey=survey)
+
+    def line_follow_event(self, msg):
+        event = (msg.data or '').strip()
+        if not event:
+            return
+        feedback = self.survey_feedback
+        self.survey_journal.record(
+            event,
+            along=float(feedback.get('along', 0.0)),
+            segment=int(feedback.get('segment', 0)),
+            cross=float(feedback.get('cross', 0.0)),
+            state=str(feedback.get('state', '')),
+            distance_remaining=feedback.get('distance_remaining'),
+        )
+        if event in SurveyJournal.HANDOVER_EVENTS or event.startswith('manual'):
+            self.latch_survey_handover(event)
 
     def manage(self, request, response):
         try:
@@ -551,6 +622,149 @@ class Mission(Node):
         if self.nav_handle and not self.cancel_sent and not self.core.outer_terminal:
             self.cancel_sent = True
             self.nav_handle.cancel_goal_async()  # Response is not a terminal/idle acknowledgement.
+        if self.survey_handle and not self.survey_cancel_sent and self.survey_result is None:
+            self.survey_cancel_sent = True
+            self.survey_handle.cancel_goal_async()
+
+    def latch_survey_handover(self, event: str, outcome: str = 'manual'):
+        if not event:
+            return
+        if event != self.handover_event:
+            self.handover_sent_at = float('-inf')
+            self.handover_future = None
+        self.handover_event = event
+        if self.core.task and not self.core.task.get('return_confirmation'):
+            self.core.task['return_confirmation'] = True
+            self.core._persist('survey_handover_latched')
+        self.core.set_blocker('maritime_handover', True)
+        self.core.reason = 'survey handover: ' + event
+        self.get_logger().warning(self.core.reason)
+        if self.survey_journal._open:
+            summary = self.survey_journal.finalize(outcome)
+            self.survey_summary_pub.publish(String(data=json.dumps(summary)))
+
+    def _survey_points(self, task):
+        survey = task['spec'].get('survey', self.survey_defaults)
+        if task['spec'].get('goals') and survey.get('path_from_goals'):
+            return [(g['position'][0], g['position'][1]) for g in task['spec']['goals']]
+        return _lawnmower(
+            survey['leg_length_m'], survey['lane_spacing_m'], survey['leg_count'],
+            survey['start_x'], survey['start_y'])
+
+    def _points_to_path(self, points):
+        path = NavPath()
+        path.header.frame_id = self.frame
+        path.header.stamp = self.get_clock().now().to_msg()
+        for index, (x, y) in enumerate(points):
+            pose = PoseStamped()
+            pose.header = path.header
+            pose.pose.position.x = float(x)
+            pose.pose.position.y = float(y)
+            if index + 1 < len(points):
+                yaw = math.atan2(points[index + 1][1] - y, points[index + 1][0] - x)
+            elif index > 0:
+                yaw = math.atan2(y - points[index - 1][1], x - points[index - 1][0])
+            else:
+                yaw = 0.0
+            pose.pose.orientation = _yaw_quaternion(yaw)
+            path.poses.append(pose)
+        return path
+
+    def _build_survey_path(self, task):
+        survey = task['spec'].get('survey', self.survey_defaults)
+        points = self._survey_points(task)
+        if not points:
+            return None
+        if survey.get('approach_enabled') and self.pose is not None:
+            sx, sy = points[0]
+            dist = math.hypot(self.pose[0] - sx, self.pose[1] - sy)
+            if dist > float(survey.get('approach_start_tol_m', 5.0)):
+                points = [(self.pose[0], self.pose[1]), (sx, sy)] + points[1:]
+        return self._points_to_path(points)
+
+    def start_survey(self, path):
+        if not self.survey.server_is_ready():
+            self.core.reason = '等待 follow_reference_path Action 服务就绪'
+            return RUNNING
+        task = self.core.task
+        survey = task['spec'].get('survey', self.survey_defaults)
+        execution = self.core.execution
+        goal = FollowReferencePath.Goal()
+        goal.reference_path = path
+        goal.desired_speed = float(survey.get('desired_speed', 1.0))
+        goal.blockage_policy = int(survey.get('blockage_policy', 0))
+        goal.wait_timeout_sec = float(survey.get('wait_timeout_sec', 45.0))
+        goal.cross_track_tolerance = float(survey.get('cross_track_tolerance', 8.0))
+        self.core.outer_pending, self.core.outer_terminal = True, False
+        self.survey_cancel_sent = False
+        self.survey_result = None
+        self.survey_result_code = None
+        self.survey_handle = None
+        self.navigation_started = monotonic()
+
+        def accepted(future):
+            try:
+                handle = future.result()
+                self.core.audit('survey_goal_response', {
+                    'execution': execution, 'accepted': handle.accepted})
+                self.core.outer_pending = False
+                if not handle.accepted:
+                    self.core.outer_terminal = True
+                    self.survey_result = 'REJECTED'
+                    return
+                self.survey_handle = handle
+                result_future = handle.get_result_async()
+
+                def finished(result_future_inner):
+                    wrapped = result_future_inner.result()
+                    result = wrapped.result
+                    code = int(getattr(result, 'error_code', 0) or 0)
+                    self.core.audit('survey_terminal', {
+                        'execution': execution, 'status': wrapped.status, 'code': code})
+                    self.core.outer_terminal = True
+                    if execution != self.core.execution:
+                        return
+                    if not self.core.frozen or self.core.cancel_scope == 'ATTEMPT':
+                        self.survey_result_code = code
+                        if wrapped.status == GoalStatus.STATUS_SUCCEEDED and code in (
+                                0, FollowReferencePath.Result.SUCCESS, FollowReferencePath.Result.NONE):
+                            self.survey_result = 'SUCCEEDED'
+                        elif code == FollowReferencePath.Result.MANUAL_HANDOVER:
+                            self.survey_result = 'MANUAL_HANDOVER'
+                            self.latch_survey_handover('MANUAL_HANDOVER')
+                        else:
+                            self.survey_result = 'FAILED'
+                        self.core.result = self.survey_result
+                result_future.add_done_callback(finished)
+                if execution != self.core.execution or self.core.frozen:
+                    self.cancel_navigation()
+            except Exception as exc:
+                self.core.fault = 'uncertain survey goal acceptance: ' + str(exc)
+                self.core.stop(cause=self.core.fault)
+
+        def feedback_cb(feedback_msg):
+            feedback = feedback_msg.feedback
+            self.survey_feedback = {
+                'along': float(feedback.along_track),
+                'segment': int(feedback.segment_index),
+                'cross': float(feedback.cross_track_error),
+                'distance_remaining': float(feedback.distance_remaining),
+                'state': str(feedback.state),
+                'event': str(feedback.event),
+            }
+            if feedback.event:
+                self.survey_journal.record(
+                    feedback.event,
+                    along=float(feedback.along_track),
+                    segment=int(feedback.segment_index),
+                    cross=float(feedback.cross_track_error),
+                    state=str(feedback.state),
+                    distance_remaining=float(feedback.distance_remaining),
+                )
+
+        future = self.survey.send_goal_async(goal, feedback_callback=feedback_cb)
+        future.add_done_callback(accepted)
+        return RUNNING
 
     def step(self, request, response):
         if request.expected_boot_id != self.core.boot or request.expected_revision != self.core.revision:
@@ -574,8 +788,75 @@ class Mission(Node):
             return self.request_manual()
         if op.startswith('wait_'):
             return RUNNING
+        if op == 'survey_fail_handover':
+            event = self.handover_event or self.survey_result or 'survey_failed'
+            if self.survey_journal._open:
+                self.survey_journal.record(
+                    event,
+                    along=float(self.survey_feedback.get('along', 0.0)),
+                    segment=int(self.survey_feedback.get('segment', 0)),
+                    cross=float(self.survey_feedback.get('cross', 0.0)),
+                    state=str(self.survey_feedback.get('state', '')),
+                    distance_remaining=self.survey_feedback.get('distance_remaining'),
+                )
+            outcome = ('manual' if ('MANUAL' in event.upper()
+                        or event in SurveyJournal.HANDOVER_EVENTS) else 'failed')
+            self.latch_survey_handover(event, outcome=outcome)
+            self.cancel_navigation()
+            return SUCCESS
         if not task or not c.runnable():
             return FAILURE
+        if op == 'survey_prepare':
+            if task['spec']['mode'] != 'SURVEY':
+                return FAILURE
+            previous = c.execution
+            status = c.activate()
+            if status != SUCCESS:
+                return status
+            if c.execution != previous or self.survey_path is None:
+                path = self._build_survey_path(task)
+                if path is None or len(path.poses) < 2:
+                    c.reason = 'survey path empty'
+                    return FAILURE
+                self.survey_path = path
+                self.survey_result = None
+                self.survey_result_code = None
+                self.survey_feedback = {}
+                self.survey_journal.start(task['id'], reference_path_id=task['id'])
+                self.survey_journal.record('survey_prepare', along=0.0, state='prepare')
+            return SUCCESS
+        if op == 'survey_execute':
+            if task['spec']['mode'] != 'SURVEY':
+                return FAILURE
+            if c.execution and c.frozen and c.cancel_scope == 'ATTEMPT':
+                if c.outer_terminal and self.survey_result in ('FAILED', 'REJECTED', 'MANUAL_HANDOVER'):
+                    return FAILURE
+                return RUNNING
+            if not c.execution or c.frozen:
+                return FAILURE
+            if self.survey_result:
+                if self.survey_result == 'SUCCEEDED':
+                    return SUCCESS
+                return FAILURE
+            if c.outer_terminal and not c.outer_pending:
+                return self.start_survey(self.survey_path)
+            return RUNNING
+        if op == 'survey_finalize':
+            if task['spec']['mode'] != 'SURVEY':
+                return FAILURE
+            if self.survey_result != 'SUCCEEDED':
+                return FAILURE
+            self.survey_journal.record(
+                'mission_complete',
+                along=float(self.survey_feedback.get('along', 0.0)),
+                segment=int(self.survey_feedback.get('segment', 0)),
+                cross=float(self.survey_feedback.get('cross', 0.0)),
+                state='complete',
+                distance_remaining=float(self.survey_feedback.get('distance_remaining', 0.0)),
+            )
+            summary = self.survey_journal.finalize('completed')
+            self.survey_summary_pub.publish(String(data=json.dumps(summary)))
+            return SUCCESS
         if op == 'next_goal':
             if task['index'] >= len(task['spec']['goals']):
                 return FAILURE
@@ -621,6 +902,8 @@ class Mission(Node):
             return c.commit_waypoint(c.execution)
         if op == 'complete':
             if task['spec']['mode'] == 'NAVIGATION' and task['index'] < len(task['spec']['goals']):
+                return FAILURE
+            if task['spec']['mode'] == 'SURVEY' and self.survey_result not in (None, 'SUCCEEDED'):
                 return FAILURE
             if task['spec']['mode'] == 'NAVIGATION' and task['spec'].get('loop'):
                 task['index'], task['completed'] = 0, []

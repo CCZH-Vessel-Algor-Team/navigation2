@@ -69,6 +69,21 @@
           </Sequence>
         </ReactiveFallback>
       </Sequence>
+      <Sequence name="SurveyLineFollow">
+        <TaskCondition kind="survey"/>
+        <Fallback>
+          <Sequence>
+            <Primitive operation="survey_prepare"/>
+            <Primitive operation="survey_execute"/>
+            <Primitive operation="survey_finalize"/>
+            <Primitive operation="complete"/>
+          </Sequence>
+          <Sequence>
+            <Primitive operation="survey_fail_handover"/>
+            <Primitive operation="execution_failed"/>
+          </Sequence>
+        </Fallback>
+      </Sequence>
       <Sequence name="DockInterface"><TaskCondition kind="dock"/><Primitive operation="dock"/></Sequence>
       <Sequence name="UndockInterface"><TaskCondition kind="undock"/><Primitive operation="undock"/></Sequence>
       <Primitive operation="wait_idle"/>

@@ -112,7 +112,9 @@ def generate_launch_description():
                     'nav2_remove_passed_goals_action_bt_node',
                     'nav2_rate_controller_bt_node', 'nav2_recovery_node_bt_node',
                     'nav2_pipeline_sequence_bt_node', 'usv_navigation_contract_bt_node',
-                    'usv_stand_on_path_bt_node'],
+                    'usv_stand_on_path_bt_node',
+                    'usv_line_follow_bt_node'],
+                'navigator_plugins': ['usv_line_follow/FollowReferencePathNavigator'],
             })
             config.setdefault('controller_server', {}).setdefault('ros__parameters', {}).update(
                 {'require_managed_execution': True})
