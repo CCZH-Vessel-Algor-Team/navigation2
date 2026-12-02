@@ -393,7 +393,7 @@ TEST_F(PanelContract, PeerModeButtonsRestoreNavigationAndOnlyReflectConfirmedMod
   ASSERT_TRUE(waitFor([&]() {return widget<QPushButton>("switch_hold")->isChecked();}));
   auto modes = widget<QGroupBox>("mode_switches");
   ASSERT_NE(modes, nullptr);
-  for (const auto name : {"switch_navigation", "switch_hold", "switch_dock", "switch_undock"}) {
+  for (const auto name : {"switch_navigation", "switch_hold", "switch_dock", "switch_undock", "switch_survey"}) {
     EXPECT_TRUE(modes->isAncestorOf(widget<QPushButton>(name)));
   }
   management("switch_navigation", 1);
@@ -409,6 +409,14 @@ TEST_F(PanelContract, PeerModeButtonsRestoreNavigationAndOnlyReflectConfirmedMod
   state.mode = "NAVIGATION";
   ASSERT_TRUE(waitFor([&]() {return widget<QPushButton>("switch_navigation")->isChecked();}));
   EXPECT_FALSE(widget<QPushButton>("switch_hold")->isChecked());
+  management("switch_survey", 3);
+  EXPECT_EQ(requests.back().command, "switch");
+  EXPECT_EQ(requests.back().mode, "SURVEY");
+  EXPECT_TRUE(requests.back().goals.empty());
+  EXPECT_FALSE(requests.back().task_id.empty());
+  state.mode = "SURVEY";
+  ASSERT_TRUE(waitFor([&]() {return widget<QPushButton>("switch_survey")->isChecked();}));
+  EXPECT_FALSE(widget<QPushButton>("switch_navigation")->isChecked());
 }
 
 TEST_F(PanelContract, HoldGoalsStayDraftUntilExplicitNavigationModeIsConfirmed)

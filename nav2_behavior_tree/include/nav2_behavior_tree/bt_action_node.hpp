@@ -286,14 +286,14 @@ public:
       if (e.what() == std::string("managed navigation registration timed out") ||
         e.what() == std::string("managed navigation registration unavailable or refused"))
       {
-        // No Goal was sent for this registration. Freeze the whole attempt,
-        // including any FollowPath still running during a path replacement.
-        // Return FAILURE to RecoveryNode instead of aborting the outer tree.
-        // Its quiet/retry sequence still requires all actual exit evidence and
-        // charges the persisted budget. A refused registration is not retryable.
-        const bool retryable =
+        // No Goal was sent. A timeout means the reply missed the wait; not_sent
+        // already retires a late register. Keep the attempt so the next tick
+        // can register again. A real refusal still freezes it.
+        const bool timed_out =
           e.what() == std::string("managed navigation registration timed out");
-        stop_managed_attempt(retryable);
+        if (!timed_out) {
+          stop_managed_attempt(false);
+        }
         RCLCPP_WARN(node_->get_logger(), "%s for %s", e.what(), action_name_.c_str());
         return BT::NodeStatus::FAILURE;
       }

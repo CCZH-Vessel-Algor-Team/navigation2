@@ -17,6 +17,7 @@ from launch_ros.actions import Node
 def generate_launch_description():
     share = get_package_share_directory('usv_autonomy')
     bt_share = get_package_share_directory('usv_autonomy_bt')
+    line_share = get_package_share_directory('usv_line_follow')
 
     def setup(context):
         def arg(key):
@@ -105,6 +106,8 @@ def generate_launch_description():
                 'require_managed_execution': True,
                 'default_nav_to_pose_bt_xml': bt_share + '/trees/navigate_to_pose.xml',
                 'default_nav_through_poses_bt_xml': bt_share + '/trees/navigate_through_poses.xml',
+                'default_follow_reference_path_bt_xml': (
+                    line_share + '/behavior_trees/follow_reference_path.xml'),
                 'plugin_lib_names': [
                     'nav2_compute_path_to_pose_action_bt_node',
                     'nav2_compute_path_through_poses_action_bt_node',
@@ -112,8 +115,7 @@ def generate_launch_description():
                     'nav2_remove_passed_goals_action_bt_node',
                     'nav2_rate_controller_bt_node', 'nav2_recovery_node_bt_node',
                     'nav2_pipeline_sequence_bt_node', 'usv_navigation_contract_bt_node',
-                    'usv_stand_on_path_bt_node',
-                    'usv_line_follow_bt_node'],
+                    'usv_stand_on_path_bt_node'],
                 'navigator_plugins': ['usv_line_follow/FollowReferencePathNavigator'],
             })
             config.setdefault('controller_server', {}).setdefault('ros__parameters', {}).update(

@@ -7,6 +7,7 @@ uint8 blockage_policy
 float32 wait_timeout_sec
 float32 cross_track_tolerance
 string behavior_tree
+string usv_execution_id
 ---
 uint16 NONE=0
 uint16 SUCCESS=1

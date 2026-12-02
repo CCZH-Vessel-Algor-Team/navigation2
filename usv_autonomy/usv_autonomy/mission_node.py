@@ -691,6 +691,7 @@ class Mission(Node):
         execution = self.core.execution
         goal = FollowReferencePath.Goal()
         goal.reference_path = path
+        goal.usv_execution_id = execution
         goal.desired_speed = float(survey.get('desired_speed', 1.0))
         goal.blockage_policy = int(survey.get('blockage_policy', 0))
         goal.wait_timeout_sec = float(survey.get('wait_timeout_sec', 45.0))

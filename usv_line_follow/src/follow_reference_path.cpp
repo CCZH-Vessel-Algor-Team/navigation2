@@ -15,6 +15,10 @@ bool FollowReferencePathNavigator::configure(
   (void)odom_smoother;
   start_time_ = rclcpp::Time(0);
   auto node = parent_node.lock();
+  if (!node->has_parameter("require_managed_execution")) {
+    node->declare_parameter("require_managed_execution", false);
+  }
+  require_managed_execution_ = node->get_parameter("require_managed_execution").as_bool();
   reference_pub_ = node->create_publisher<nav_msgs::msg::Path>(
     "line_follow/reference_path", rclcpp::QoS(1).transient_local());
   execution_pub_ = node->create_publisher<nav_msgs::msg::Path>(
@@ -64,11 +68,19 @@ bool FollowReferencePathNavigator::goalReceived(ActionT::Goal::ConstSharedPtr go
     RCLCPP_ERROR(logger_, "Reference path needs at least two poses.");
     return false;
   }
+  if (require_managed_execution_ && goal->usv_execution_id.empty()) {
+    RCLCPP_ERROR(logger_, "Managed line follow requires an execution identity");
+    return false;
+  }
   if (!bt_action_server_->loadBehaviorTree(goal->behavior_tree)) {
     RCLCPP_ERROR(logger_, "Error loading line-follow behavior tree.");
     return false;
   }
   initializeGoal(goal);
+  auto blackboard = bt_action_server_->getBlackboard();
+  blackboard->set<std::string>("usv_attempt_id", "");
+  blackboard->set<std::string>("usv_boot_id", "");
+  blackboard->set<uint64_t>("usv_epoch", static_cast<uint64_t>(0));
   return true;
 }
 
@@ -185,6 +197,7 @@ void FollowReferencePathNavigator::initializeGoal(ActionT::Goal::ConstSharedPtr 
   blackboard->set<bool>("manual_requested", false);
   blackboard->set<bool>("waiting", false);
   blackboard->set<std::string>("line_event", "");
+  blackboard->set<std::string>("usv_execution_id", goal->usv_execution_id);
   if (reference_pub_->is_activated()) {
     reference_pub_->publish(goal->reference_path);
   }

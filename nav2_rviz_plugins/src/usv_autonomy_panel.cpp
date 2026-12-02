@@ -215,6 +215,7 @@ UsvAutonomyPanel::UsvAutonomyPanel(QWidget * parent) : Panel(parent)
   add_management("接续暂存任务", "resume_stored", "resume_task");
   add_management("DOCK", "switch_dock", "switch", "DOCK");
   add_management("UNDOCK", "switch_undock", "switch", "UNDOCK");
+  add_management("测绘循线", "switch_survey", "switch", "SURVEY");
   add_management("复位交接故障", "reset_fault", "reset_fault");
   reset_button_ = button("复位安全保护（急停/海事，不等于继续）", "reset_safety");
   reset_button_->setToolTip("海事目标丢失接管后：确认风险已处理且实际进入人工模式，再复位；复位不直接恢复推进。");
@@ -274,6 +275,10 @@ UsvAutonomyPanel::UsvAutonomyPanel(QWidget * parent) : Panel(parent)
   management("switch_hold")->setToolTip("按模式页选择手动锚点或切入时当前位置；切回已有 HOLD 更新锚点并暂停，点击继续后执行");
   management("switch_dock")->setToolTip("切换到靠泊模式；后端未实现时返回 501 并保留当前模式");
   management("switch_undock")->setToolTip("切换到离泊模式；后端未实现时返回 501 并保留当前模式");
+  auto survey = management("switch_survey");
+  survey->setCheckable(true);
+  survey->setToolTip("进入测绘循线，使用默认测线；无需另开测绘面板。模式确认后点继续执行");
+  mode_buttons->addWidget(survey, 1, 0, 1, static_cast<int>(mode_names.size()));
   common_layout->addWidget(management("pause_task"), 0, 0);
   common_layout->addWidget(management("resume_task"), 0, 1);
   common_layout->addWidget(management("stop_task"), 1, 0, 1, 2);
@@ -730,8 +735,9 @@ void UsvAutonomyPanel::render()
     }
     if (name == "reset_fault") {enabled = enabled && !state_.task_id.empty();}
     if (name == "resume_stored") {enabled = enabled && !suspended_->currentText().trimmed().isEmpty();}
-    const std::array<std::pair<QString, std::string>, 4> modes = {{{"switch_navigation", "NAVIGATION"},
-      {"switch_hold", "HOLD"}, {"switch_dock", "DOCK"}, {"switch_undock", "UNDOCK"}}};
+    const std::array<std::pair<QString, std::string>, 5> modes = {{{"switch_navigation", "NAVIGATION"},
+      {"switch_hold", "HOLD"}, {"switch_dock", "DOCK"}, {"switch_undock", "UNDOCK"},
+      {"switch_survey", "SURVEY"}}};
     for (const auto & mode : modes) {
       if (name != mode.first) {continue;}
       const bool selected = fresh() && state_.mode == mode.second && state_.user_intent != "END";

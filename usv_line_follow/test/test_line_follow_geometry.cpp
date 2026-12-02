@@ -12,6 +12,7 @@ using usv_line_follow::cornerNearby;
 using usv_line_follow::cornerPassed;
 using usv_line_follow::projectWindow;
 using usv_line_follow::sliceRelaxed;
+using usv_line_follow::leadOut;
 
 TEST(LineFollowGeometry, ProjectsOntoTheCurrentLeg)
 {
@@ -68,6 +69,19 @@ TEST(LineFollowGeometry, CornerVertexIsNotARequiredWaypoint)
   EXPECT_FALSE(cornerPassed(line, 0, still_on_leg, 150.0, 2.0, 35.0));
 }
 
+TEST(LineFollowGeometry, CornerCutKeepsTheBoatSample)
+{
+  const auto line = makePolyline({
+    {0.0, 0.0}, {300.0, 0.0}, {300.0, 50.0}, {0.0, 50.0}});
+  const auto path = sliceRelaxed(line, 287.8, 2.0, 20.0);
+  ASSERT_GE(path.size(), 2u);
+  EXPECT_NEAR(path.front().x, 287.8, 0.2);
+  EXPECT_NEAR(path.front().y, 0.0, 0.2);
+  for (std::size_t i = 1; i < path.size(); ++i) {
+    EXPECT_GT(std::hypot(path[i].x - 300.0, path[i].y), 15.0);
+  }
+}
+
 TEST(LineFollowGeometry, CurveModeOnlyNearACorner)
 {
   const auto line = makePolyline({
@@ -76,6 +90,28 @@ TEST(LineFollowGeometry, CurveModeOnlyNearACorner)
   EXPECT_FALSE(cornerNearby(line, 80.0, 30.0, 12.0));
   EXPECT_TRUE(cornerNearby(line, 210.0, 30.0, 12.0));
   EXPECT_FALSE(cornerNearby(line, 220.0, 5.0, 5.0));
+}
+
+TEST(LineFollowGeometry, LeadOutKeepsTheFirstHeadingInsideTheGate)
+{
+  const std::vector<LinePoint> chord{{275.0, 0.0}, {242.0, 50.0}, {0.0, 50.0}};
+  const auto led = leadOut(275.0, 0.0, 0.0, chord, 1.05, 40.0);
+  ASSERT_GE(led.size(), 3u);
+  const double heading = std::atan2(led[1].y - led[0].y, led[1].x - led[0].x);
+  EXPECT_NEAR(std::abs(heading), 1.05, 1e-6);
+  EXPECT_NEAR(std::hypot(led[1].x - 275.0, led[1].y), 40.0, 1e-6);
+  bool rejoined = false;
+  for (const auto & point : led) {
+    if (std::hypot(point.x - 242.0, point.y - 50.0) < 1.0) {
+      rejoined = true;
+    }
+  }
+  EXPECT_TRUE(rejoined);
+
+  const std::vector<LinePoint> ahead{{275.0, 0.0}, {320.0, 2.0}};
+  const auto kept = leadOut(275.0, 0.0, 0.0, ahead, 1.05, 40.0);
+  EXPECT_NEAR(kept[1].x, 320.0, 1e-6);
+  EXPECT_NEAR(kept[1].y, 2.0, 1e-6);
 }
 
 TEST(LineFollowGeometry, RejoinPassesTheFarthestPerceivedBlock)

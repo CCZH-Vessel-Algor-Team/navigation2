@@ -46,6 +46,7 @@ protected:
   std::string pathSignature(const nav_msgs::msg::Path & path) const;
 
   rclcpp::Time start_time_;
+  bool require_managed_execution_{false};
   rclcpp_lifecycle::LifecyclePublisher<nav_msgs::msg::Path>::SharedPtr reference_pub_;
   rclcpp_lifecycle::LifecyclePublisher<nav_msgs::msg::Path>::SharedPtr execution_pub_;
   int epoch_{0};

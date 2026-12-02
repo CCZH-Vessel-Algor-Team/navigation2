@@ -473,6 +473,10 @@ class Coordinator:
                                   or (attempt == self.attempt and epoch == self.epoch)):
             return FAILURE
         if op == 'failure':
+            # A retryable stop freezes the attempt. The next FollowPath tick is
+            # then refused; that refusal must not replace the retryable failure.
+            if self.frozen and self.last_failure_retryable and not retryable:
+                return SUCCESS
             self.last_failure_retryable = retryable
             self.stop('ATTEMPT', 'retryable_failure' if retryable else 'nonretryable_failure')
             return SUCCESS

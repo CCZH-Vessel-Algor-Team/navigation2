@@ -149,6 +149,10 @@ public:
     {
       return BT::NodeStatus::SUCCESS;
     }
+    boat_x_ = pose.pose.position.x;
+    boat_y_ = pose.pose.position.y;
+    boat_yaw_ = tf2::getYaw(pose.pose.orientation);
+    have_boat_ = true;
 
     if (line_.points.size() != reference.poses.size()) {
       line_ = toPolyline(reference);
@@ -1086,9 +1090,17 @@ private:
     push_m_ = 0.0;
     failed_rejoin_ = -1.0;
     same_fail_ = 0;
+    double first_error = 0.0;
+    if (have_boat_ && execution_path_.poses.size() >= 2) {
+      const auto & from = execution_path_.poses.front().pose.position;
+      const auto & to = execution_path_.poses[1].pose.position;
+      first_error = std::abs(wrapPi(
+          std::atan2(to.y - from.y, to.x - from.x) - boat_yaw_));
+    }
     RCLCPP_INFO(
-      node_->get_logger(), "Line-follow %s, %zu poses, rejoin %.1f m",
-      source, execution_path_.poses.size(), rejoin_along_);
+      node_->get_logger(),
+      "Line-follow %s, %zu poses, rejoin %.1f m, first heading error %.2f rad",
+      source, execution_path_.poses.size(), rejoin_along_, first_error);
   }
 
   nav_msgs::msg::Path stitchDetour(
@@ -1108,6 +1120,12 @@ private:
         }
       }
       appendPoint(points, point);
+    }
+    // The planner chord can leave the bow outside the motion gate. A lead
+    // segment clamped inside that gate is what the controller follows first.
+    if (have_boat_) {
+      points = leadOut(
+        boat_x_, boat_y_, boat_yaw_, points, lead_bearing_rad_, lead_distance_m_);
     }
     // Soften both the smoother output and the stitch onto the reference so
     // ALOS never sees a kink steeper than its forward-motion gate.
@@ -1154,6 +1172,14 @@ private:
   // Keep planned corners under ALOS max_angle_for_motion (1.0 rad ≈ 57 deg).
   double path_max_turn_rad_{0.85};
   double path_turn_radius_m_{20.0};
+  // First detour tangent stays under nominal_max_angle (1.4 rad). 1.05 rad
+  // leaves room for the ALOS lookahead offset before forward speed is cut.
+  double lead_bearing_rad_{1.05};
+  double lead_distance_m_{40.0};
+  bool have_boat_{false};
+  double boat_x_{0.0};
+  double boat_y_{0.0};
+  double boat_yaw_{0.0};
   double nominal_max_angle_{1.4};
   double recovery_max_angle_{2.0};
   double recovery_bearing_rad_{0.75};

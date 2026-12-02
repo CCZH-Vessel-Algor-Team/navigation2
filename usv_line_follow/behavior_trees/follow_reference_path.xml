@@ -1,6 +1,8 @@
 <root main_tree_to_execute="MainTree">
   <BehaviorTree ID="MainTree">
-    <ReactiveSequence name="LineFollowRoot">
+    <Sequence name="LineFollowManaged">
+      <NavigationContract operation="begin"/>
+      <ReactiveSequence name="LineFollowRoot">
       <LineFollowUpdate
         reference_path="{reference_path}"
         blockage_policy="{blockage_policy}"
@@ -32,5 +34,6 @@
         <LineFollowHold cmd_vel_topic="cmd_vel"/>
       </ReactiveFallback>
     </ReactiveSequence>
+    </Sequence>
   </BehaviorTree>
 </root>

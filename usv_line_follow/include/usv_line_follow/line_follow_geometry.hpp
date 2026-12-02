@@ -173,8 +173,11 @@ inline bool isSharpCorner(
 }
 
 // A corner vertex is not a required waypoint. Drop samples inside the cut
-// and keep only the points one cut-length before and after the vertex, so
-// the controller follows the chord instead of the point itself.
+// and keep the points one cut-length before and after the vertex, so the
+// controller follows the chord instead of the point itself. The sample at
+// from_along is always kept: dropping it leaves the path tens of metres from
+// the boat, outside the local costmap, and the controller aborts on an empty
+// transformed plan.
 inline std::vector<LinePoint> sliceRelaxed(
   const LinePolyline & line, double from_along, double step_m, double corner_cut_m)
 {
@@ -198,18 +201,21 @@ inline std::vector<LinePoint> sliceRelaxed(
     return false;
   };
   std::vector<std::pair<double, LinePoint>> samples;
-  auto add = [&](double along) {
+  auto add = [&](double along, bool keep_inside_corner) {
     const double clipped = std::clamp(along, 0.0, length);
-    if (clipped + 1e-3 < start || inside_corner(clipped)) {
+    if (clipped + 1e-3 < start) {
+      return;
+    }
+    if (!keep_inside_corner && inside_corner(clipped)) {
       return;
     }
     samples.emplace_back(clipped, pointAt(line, clipped));
   };
-  add(start);
+  add(start, true);
   for (double along = start + step_m; along < length; along += step_m) {
-    add(along);
+    add(along, false);
   }
-  add(length);
+  add(length, false);
   for (std::size_t vertex = 1; vertex + 1 < line.points.size(); ++vertex) {
     if (!isSharpCorner(line, vertex, kMinTurn)) {
       if (line.cumulative[vertex] >= start) {
@@ -217,8 +223,8 @@ inline std::vector<LinePoint> sliceRelaxed(
       }
       continue;
     }
-    add(line.cumulative[vertex] - cut);
-    add(line.cumulative[vertex] + cut);
+    add(line.cumulative[vertex] - cut, false);
+    add(line.cumulative[vertex] + cut, false);
   }
   std::sort(
     samples.begin(), samples.end(),
@@ -427,6 +433,56 @@ inline std::vector<LinePoint> sliceDense(
     [](const auto & lhs, const auto & rhs) {return lhs.first < rhs.first;});
   for (const auto & sample : samples) {
     appendPoint(points, sample.second);
+  }
+  return points;
+}
+
+// A GridBased chord to a rejoin behind the bow is one heading outside the
+// motion gate. Sail lead_m toward that aim, clamped to max_bearing_rad off the
+// current bow, then pick the planned path back up. The first tangent stays
+// inside the gate; later corners are filleted by softenTurning.
+inline std::vector<LinePoint> leadOut(
+  double boat_x, double boat_y, double boat_yaw,
+  const std::vector<LinePoint> & input,
+  double max_bearing_rad, double lead_m)
+{
+  if (input.size() < 2 || max_bearing_rad <= 0.0 || lead_m < 5.0) {
+    return input;
+  }
+  std::size_t aim = input.size() - 1;
+  for (std::size_t i = 0; i < input.size(); ++i) {
+    if (std::hypot(input[i].x - boat_x, input[i].y - boat_y) >= 15.0) {
+      aim = i;
+      break;
+    }
+  }
+  const double bearing = wrapPi(
+    std::atan2(input[aim].y - boat_y, input[aim].x - boat_x) - boat_yaw);
+  if (std::abs(bearing) <= max_bearing_rad) {
+    return input;
+  }
+  const double lead_yaw =
+    boat_yaw + std::clamp(bearing, -max_bearing_rad, max_bearing_rad);
+  const LinePoint departure{
+    boat_x + std::cos(lead_yaw) * lead_m,
+    boat_y + std::sin(lead_yaw) * lead_m};
+
+  std::vector<LinePoint> points;
+  points.push_back(LinePoint{boat_x, boat_y});
+  appendPoint(points, departure);
+  // Points on the original chord, closer than the lead, recreate the heading
+  // the lead just replaced. Keep the farther path, including the rejoin.
+  for (std::size_t i = 0; i < input.size(); ++i) {
+    const bool last = i + 1 == input.size();
+    if (!last &&
+      std::hypot(input[i].x - boat_x, input[i].y - boat_y) < lead_m * 0.75)
+    {
+      continue;
+    }
+    appendPoint(points, input[i]);
+  }
+  if (points.size() < 2) {
+    appendPoint(points, input.back());
   }
   return points;
 }
