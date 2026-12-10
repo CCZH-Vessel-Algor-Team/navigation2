@@ -60,6 +60,12 @@ ament_export_dependencies(
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
   find_package(ament_cmake_pytest REQUIRED)
+  ament_add_gtest(test_ts_projection_layer test/test_ts_projection_layer.cpp)
+  target_link_libraries(test_ts_projection_layer ${library_name})
+  ament_target_dependencies(test_ts_projection_layer
+    nav2_costmap_2d nav2_colregs_msgs geometry_msgs tf2_ros rclcpp)
+  set_tests_properties(test_ts_projection_layer PROPERTIES
+    ENVIRONMENT "ROS_DOMAIN_ID=94;FASTDDS_BUILTIN_TRANSPORTS=UDPv4")
   ament_add_pytest_test(test_perceived_obstacle_layer_ros
     test/test_perceived_obstacle_layer_ros.py TIMEOUT 90)
   ament_add_gtest(test_perceived_obstacle_layer test/test_perceived_obstacle_layer.cpp)

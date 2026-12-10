@@ -2,9 +2,11 @@
 #define NAV2_COLREGS_COSTMAP_LAYERS__TS_PROJECTION_LAYER_HPP_
 
 #include <iomanip>
+#include <mutex>
 #include <sstream>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 #include "nav2_costmap_2d/layer.hpp"
 #include "nav2_costmap_2d/layered_costmap.hpp"
@@ -30,8 +32,6 @@ struct ShipEntry
 {
   double x, y, radius;
   rclcpp::Time last_seen;
-  bool has_cumulative_bounds{false};
-  double cum_min_x, cum_min_y, cum_max_x, cum_max_y;
 };
 
 class TSProjectionLayer : public nav2_costmap_2d::Layer
@@ -50,18 +50,22 @@ public:
   void reset() override;
   bool isClearable() override;
 
-private:
+protected:
   void trackedShipCallback(
     nav2_colregs_msgs::msg::TrackedShipList::ConstSharedPtr msg);
 
-  geometry_msgs::msg::TransformStamped lookupTransform(
-    const std::string & from_frame);
-
+private:
   rclcpp::Subscription<nav2_colregs_msgs::msg::TrackedShipList>::SharedPtr sub_;
   std::string global_frame_;
   std::string tf_frame_;  // frame_id of last received TrackedShipList
 
   std::unordered_map<std::string, ShipEntry> ships_;
+  // Retain the last painted global bounds even after the input becomes empty.
+  // LayeredCostmap resets that region and reapplies all layers on the next cycle.
+  std::vector<ShipEntry> render_ships_;
+  std::mutex mutex_;
+  bool have_previous_bounds_{false};
+  double previous_min_x_, previous_min_y_, previous_max_x_, previous_max_y_;
   double track_timeout_{3.0};
   std::string tracked_ship_topic_{"/dynamic_ship/tracked_ships"};
 };
