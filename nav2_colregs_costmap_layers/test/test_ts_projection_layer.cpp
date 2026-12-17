@@ -90,20 +90,26 @@ protected:
   std::shared_ptr<AccessibleTSLayer> layer_;
 };
 
-TEST_F(TSProjectionTest, EmptySnapshotClearsImmediately)
+TEST_F(TSProjectionTest, EmptySnapshotsHoldUntilLastObservationExpires)
 {
   layer_->trackedShipCallback(snapshot());
   paint();
   ASSERT_EQ(LETHAL_OBSTACLE, cost(10.5, 10.5));
-  auto empty = snapshot();
-  empty->ships.clear();
-  layer_->trackedShipCallback(empty);
+  for (double time : {10.1, 12.9, 13.0}) {
+    setTime(time);
+    auto empty = snapshot();
+    empty->ships.clear();
+    layer_->trackedShipCallback(empty);
+    paint();
+    EXPECT_EQ(LETHAL_OBSTACLE, cost(10.5, 10.5));
+  }
+  setTime(13.1);
   paint();
   EXPECT_EQ(FREE_SPACE, cost(10.5, 10.5));
   EXPECT_EQ(FREE_SPACE, cost(12.5, 10.5));
 }
 
-TEST_F(TSProjectionTest, RemovingOneShipKeepsTheOther)
+TEST_F(TSProjectionTest, MissingShipExpiresIndependently)
 {
   auto both = snapshot();
   auto other = both->ships.front();
@@ -113,7 +119,12 @@ TEST_F(TSProjectionTest, RemovingOneShipKeepsTheOther)
   layer_->trackedShipCallback(both);
   paint();
   both->ships.erase(both->ships.begin());
+  setTime(12.0);
+  both->header.stamp = node_->get_clock()->now();
   layer_->trackedShipCallback(both);
+  paint();
+  EXPECT_EQ(LETHAL_OBSTACLE, cost(10.5, 10.5));
+  setTime(13.1);
   paint();
   EXPECT_EQ(FREE_SPACE, cost(10.5, 10.5));
   EXPECT_EQ(LETHAL_OBSTACLE, cost(25.5, 10.5));
@@ -210,6 +221,7 @@ TEST_F(TSProjectionTest, ClearingShipsPreservesOtherLayersObstacles)
   auto empty = snapshot();
   empty->ships.clear();
   layer_->trackedShipCallback(empty);
+  setTime(13.1);
   paint();
   EXPECT_EQ(LETHAL_OBSTACLE, cost(10.5, 10.5));
   EXPECT_EQ(FREE_SPACE, cost(12.5, 10.5));

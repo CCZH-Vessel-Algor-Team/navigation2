@@ -81,3 +81,19 @@ colcon test-result --test-result-base build/nav2_colregs_costmap_layers --verbos
 Current CCS simulation wiring lives separately in
 `usv_sim_full/config/radar_nav2_param.yaml`. A running costmap must be restarted
 to load the newly built plugin and updated `plugins` list.
+
+## TS projection persistence
+
+`TSProjectionLayer` holds each UUID's last observed footprint for `track_timeout`
+seconds (default 3.0) from `TrackedShipList.header.stamp` in ROS time. Use a
+common clock. Missing targets, including an empty list, are not refreshed or
+immediately cleared. This also delays removal after an intentional deletion.
+The first costmap update past the timeout withdraws the projection even when
+the publisher goes silent. A new observation moves the same UUID immediately;
+the layer does not predict motion during gaps. Stale, future and out-of-order
+snapshots are ignored. Reset and clock rewind invalidate the projection cache.
+The layer requests the previous and current raster extents for recomposition,
+including the visible part of a disc whose centre is outside a rolling window.
+
+This is costmap persistence only. The TS state manager still consumes complete
+snapshots; its stream timeout does not extend individual threats or VO constraints.

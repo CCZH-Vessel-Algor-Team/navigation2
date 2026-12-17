@@ -32,6 +32,7 @@ struct ShipEntry
 {
   double x, y, radius;
   rclcpp::Time last_seen;
+  std::string frame;
 };
 
 class TSProjectionLayer : public nav2_costmap_2d::Layer
@@ -57,7 +58,9 @@ protected:
 private:
   rclcpp::Subscription<nav2_colregs_msgs::msg::TrackedShipList>::SharedPtr sub_;
   std::string global_frame_;
-  std::string tf_frame_;  // frame_id of last received TrackedShipList
+  void checkClock(const rclcpp::Time & now);
+  int64_t last_clock_ns_{-1};
+  int64_t latest_stamp_ns_{-1};
 
   std::unordered_map<std::string, ShipEntry> ships_;
   // Retain the last painted global bounds even after the input becomes empty.

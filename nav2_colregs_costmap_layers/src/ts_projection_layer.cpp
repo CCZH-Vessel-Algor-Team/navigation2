@@ -28,6 +28,9 @@ void TSProjectionLayer::onInitialize()
   node->get_parameter(name_ + "." + "enabled", enabled_);
   declareParameter("track_timeout", rclcpp::ParameterValue(3.0));
   track_timeout_ = node->get_parameter(name_ + "." + "track_timeout").as_double();
+  if (!std::isfinite(track_timeout_) || track_timeout_ < 0.0) {
+    throw std::invalid_argument("track_timeout must be finite and nonnegative");
+  }
   declareParameter("tracked_ship_topic", rclcpp::ParameterValue(tracked_ship_topic_));
   node->get_parameter(name_ + "." + "tracked_ship_topic", tracked_ship_topic_);
   sub_ = node->create_subscription<nav2_colregs_msgs::msg::TrackedShipList>(
@@ -40,6 +43,16 @@ void TSProjectionLayer::onInitialize()
     "(track_timeout=%.1fs)", tracked_ship_topic_.c_str(), track_timeout_);
 }
 
+void TSProjectionLayer::checkClock(const rclcpp::Time & now)
+{
+  // Called under mutex_. Keep the previous painted bounds for withdrawal.
+  if (now.nanoseconds() < last_clock_ns_) {
+    ships_.clear();
+    latest_stamp_ns_ = -1;
+  }
+  last_clock_ns_ = now.nanoseconds();
+}
+
 void TSProjectionLayer::trackedShipCallback(
   nav2_colregs_msgs::msg::TrackedShipList::ConstSharedPtr msg)
 {
@@ -49,13 +62,21 @@ void TSProjectionLayer::trackedShipCallback(
   }
   std::lock_guard<std::mutex> lock(mutex_);
   const auto now = node->get_clock()->now();
-  // TrackedShipList is a complete snapshot, not a series of per-ship updates.
-  // In particular, an empty snapshot immediately removes every target.
-  ships_.clear();
-  tf_frame_ = msg->header.frame_id;
-  if (tf_frame_.empty()) {
+  checkClock(now);
+  if (msg->header.frame_id.empty() || msg->header.stamp.sec < 0 ||
+    msg->header.stamp.nanosec >= 1000000000u)
+  {
     return;
   }
+  const rclcpp::Time stamp(msg->header.stamp, now.get_clock_type());
+  if (stamp > now || (now - stamp).seconds() > track_timeout_ ||
+    stamp.nanoseconds() < latest_stamp_ns_)
+  {
+    return;
+  }
+  // The list is a snapshot, but the costmap holds each last observation
+  // independently. Absence neither erases a footprint nor renews its lifetime.
+  latest_stamp_ns_ = stamp.nanoseconds();
   for (const auto & ship : msg->ships) {
     if (!std::isfinite(ship.pose.position.x) || !std::isfinite(ship.pose.position.y) ||
       !std::isfinite(ship.radius) || ship.radius < 0.0)
@@ -66,7 +87,8 @@ void TSProjectionLayer::trackedShipCallback(
     entry.x = ship.pose.position.x;
     entry.y = ship.pose.position.y;
     entry.radius = ship.radius;
-    entry.last_seen = now;
+    entry.last_seen = stamp;
+    entry.frame = msg->header.frame_id;
     ships_[uuidToString(ship.target_id.uuid.data())] = entry;
   }
 }
@@ -91,6 +113,7 @@ void TSProjectionLayer::updateBounds(
     return;
   }
   const auto now = node->get_clock()->now();
+  checkClock(now);
   for (auto it = ships_.begin(); it != ships_.end(); ) {
     const auto age = (now - it->second.last_seen).seconds();
     if (age < 0.0 || age > track_timeout_) {
@@ -103,24 +126,27 @@ void TSProjectionLayer::updateBounds(
     return;
   }
 
-  geometry_msgs::msg::TransformStamped transform;
-  transform.transform.rotation.w = 1.0;
-  if (tf_frame_ != global_frame_) {
-    try {
-      transform = tf_->lookupTransform(global_frame_, tf_frame_, tf2::TimePointZero);
-    } catch (const tf2::TransformException &) {
-      // A missing transform must not relabel source coordinates as global.
-      return;
-    }
-  }
+  // Retained observations can have a different frame from the latest list.
+  std::unordered_map<std::string, geometry_msgs::msg::TransformStamped> transforms;
+  transforms[global_frame_].transform.rotation.w = 1.0;
   previous_min_x_ = previous_min_y_ = std::numeric_limits<double>::max();
   previous_max_x_ = previous_max_y_ = -std::numeric_limits<double>::max();
   const double resolution = layered_costmap_->getCostmap()->getResolution();
   for (const auto & pair : ships_) {
+    const auto & frame = pair.second.frame;
+    auto tf = transforms.find(frame);
+    if (tf == transforms.end()) {
+      try {
+        tf = transforms.emplace(
+          frame, tf_->lookupTransform(global_frame_, frame, tf2::TimePointZero)).first;
+      } catch (const tf2::TransformException &) {
+        continue;
+      }
+    }
     geometry_msgs::msg::PointStamped source, target;
     source.point.x = pair.second.x;
     source.point.y = pair.second.y;
-    tf2::doTransform(source, target, transform);
+    tf2::doTransform(source, target, tf->second);
     auto entry = pair.second;
     entry.x = target.point.x;
     entry.y = target.point.y;
@@ -155,11 +181,17 @@ void TSProjectionLayer::updateCosts(
   // Paint the same snapshot used by updateBounds, even if a callback arrived
   // between the two calls. Respect the update window of the layered costmap.
   for (const auto & entry : render_ships_) {
-    unsigned int mx, my;
-    if (!master_grid.worldToMap(entry.x, entry.y, mx, my)) {
+    // A rolling window may intersect the disc while its centre is outside.
+    // Keep signed cell coordinates until the disc is clipped to the window.
+    const double resolution = master_grid.getResolution();
+    const double mx = std::floor((entry.x - master_grid.getOriginX()) / resolution);
+    const double my = std::floor((entry.y - master_grid.getOriginY()) / resolution);
+    const double radius = std::ceil(entry.radius / resolution);
+    if (mx + radius < min_i || my + radius < min_j ||
+      mx - radius >= max_i || my - radius >= max_j)
+    {
       continue;
     }
-    const double radius = std::ceil(entry.radius / master_grid.getResolution());
     const double radius_sq = (radius + 1.0) * (radius + 1.0);
     const int x0 = static_cast<int>(std::max(
         {0.0, static_cast<double>(min_i), mx - radius}));
@@ -173,8 +205,8 @@ void TSProjectionLayer::updateCosts(
           static_cast<double>(max_j), my + radius + 1.0}));
     for (int y = y0; y < y1; ++y) {
       for (int x = x0; x < x1; ++x) {
-        const double dx = x - static_cast<double>(mx);
-        const double dy = y - static_cast<double>(my);
+        const double dx = x - mx;
+        const double dy = y - my;
         if (dx * dx + dy * dy <= radius_sq) {
           master_grid.setCost(x, y, nav2_costmap_2d::LETHAL_OBSTACLE);
         }
@@ -188,6 +220,7 @@ void TSProjectionLayer::reset()
   std::lock_guard<std::mutex> lock(mutex_);
   ships_.clear();
   render_ships_.clear();
+  latest_stamp_ns_ = -1;
   // Keep previous bounds until updateBounds can withdraw the painted cells.
 }
 
