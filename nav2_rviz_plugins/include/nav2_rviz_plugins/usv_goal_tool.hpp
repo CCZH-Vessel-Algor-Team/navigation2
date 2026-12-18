@@ -17,6 +17,7 @@ public:
   UsvGoalTool();
   void onInitialize() override;
 protected:
+  UsvGoalTool(char shortcut, const QString & topic, const QString & name);
   void onPoseSet(double x, double y, double theta) override;
 private Q_SLOTS:
   void updateTopic();
@@ -24,6 +25,14 @@ private:
   rclcpp::Node::SharedPtr node_;
   rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr publisher_;
   rviz_common::properties::StringProperty * topic_;
+  QString name_;
+};
+
+class UsvBerthingGoalTool : public UsvGoalTool
+{
+  Q_OBJECT
+public:
+  UsvBerthingGoalTool();
 };
 }  // namespace nav2_rviz_plugins
 #endif

@@ -41,6 +41,7 @@ set(nav2_rviz_plugins_headers_to_moc
   include/nav2_rviz_plugins/nav2_panel.hpp
   include/nav2_rviz_plugins/usv_autonomy_panel.hpp
   include/nav2_rviz_plugins/usv_goal_tool.hpp
+  include/nav2_rviz_plugins/usv_placement_tool.hpp
   include/nav2_rviz_plugins/particle_cloud_display/flat_weighted_arrows_array.hpp
   include/nav2_rviz_plugins/particle_cloud_display/particle_cloud_display.hpp
 )
@@ -56,6 +57,7 @@ add_library(${library_name} SHARED
   src/nav2_panel.cpp
   src/usv_autonomy_panel.cpp
   src/usv_goal_tool.cpp
+  src/usv_placement_tool.cpp
   src/managed_navigation.cpp
   src/particle_cloud_display/flat_weighted_arrows_array.cpp
   src/particle_cloud_display/particle_cloud_display.cpp

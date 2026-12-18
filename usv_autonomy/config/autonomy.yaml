@@ -1,7 +1,13 @@
 /**:
   ros__parameters:
     automatic_authority_return: false
-    cancel_timeout: 3.0
+    cancel_timeout: 10.0
+    # Managed Gazebo launch starts both Action servers with private thruster candidates.
+    dock_action: dock
+    undock_action: undock
+    dock_status_topic: docking_bridge/status
+    undock_status_topic: undocking_bridge/status
+    berthing_timeout: 300.0
     leg_retries: 3
     task_retries: 12
     recovery_timeout: 120.0

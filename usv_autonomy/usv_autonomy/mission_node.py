@@ -33,6 +33,7 @@ from .lifecycle import Coordinator, FAILURE, SUCCESS, RUNNING, identity, validat
 from .ros_helpers import duration, fresh_stamp, observation_age, pose_dict, pose_message, seconds, bounded_call
 from .store import Store
 from .child_results import ChildResults
+from .berthing import BerthingExecutor
 from .display_clear import clear_rejoin_marker, paths_to_clear
 from .hold_visualization import hold_markers
 from .stand_on_path import StandOnRoute
@@ -134,6 +135,8 @@ class Mission(Node):
         self.nav_many = ActionClient(self, NavigateThroughPoses, 'navigate_through_poses')
         self.survey = ActionClient(self, FollowReferencePath, 'follow_reference_path')
         self.child_results = ChildResults(self, self.core)
+        self.berthing = BerthingExecutor(self)
+        self.core.berthing_admission = self.berthing.admission
         self.backend_client = self.create_client(GetState, 'bt_navigator/get_state')
         self.backend_future = None
         self.backend_state = None
@@ -194,6 +197,7 @@ class Mission(Node):
         self.create_subscription(GateState, 'autonomy/gate_state', self.gate, 1)
         self.create_subscription(Bool, 'autonomy/bt_heartbeat', self.bt_heartbeat, 1)
         self.create_subscription(String, 'line_follow/event', self.line_follow_event, 20)
+        self.create_subscription(PoseStamped, 'autonomy/goal_pose', self.berthing_goal, 10)
         if self.declare_parameter('enable_simulation_tests', False,
                 descriptor=ParameterDescriptor(read_only=True)).value:
             self.create_subscription(Bool, 'autonomy/test_maritime_wait',
@@ -344,8 +348,42 @@ class Mission(Node):
         if msg.data:
             self.bt_time = monotonic()
 
-    def specification(self, mode, goals, hold):
+    def berthing_goal(self, msg):
+        # Compatibility with the remote BT v2 panel: its existing USV Goal tool
+        # publishes /autonomy/goal_pose. Only a paused DOCK/UNDOCK selection
+        # consumes it; normal navigation goal collection is unchanged.
+        c, task = self.core, self.core.task
+        if (not task or task['spec']['mode'] not in ('DOCK', 'UNDOCK')
+                or task['intent'] != 'PAUSE'):
+            return
+        try:
+            pose = pose_dict(msg)
+            validate_pose(pose)
+            if pose['frame'] != self.frame:
+                raise ValueError('goal frame mismatch')
+        except (ValueError, AttributeError) as exc:
+            self.get_logger().warning('ignoring invalid berthing goal: ' + str(exc))
+            return
+        accepted, reason = c.set_berthing_target(pose)
+        if accepted:
+            c.reason = reason
+            self.get_logger().info(f'berthing goal set for {task["id"]}; click Continue')
+        else:
+            self.get_logger().warning('berthing goal rejected: ' + reason)
+
+    def specification(self, mode, goals, hold, berthing=None):
         mode = mode.upper()
+        berth_id = ''
+        if mode == 'BERTHING':
+            if berthing is None:
+                raise ValueError('BERTHING requires ManageTask.task.berthing; use DOCK/UNDOCK with goals on ManageMission')
+            mode = berthing.operation.upper()
+            if mode not in ('DOCK', 'UNDOCK'):
+                raise ValueError('unknown berthing operation')
+            if berthing.executor_plugin or berthing.resume_phase:
+                raise ValueError('executor_plugin/resume_phase are not supported by the berthing Action backend')
+            goals = [berthing.dock_pose]
+            berth_id = berthing.dock_id
         data = [pose_dict(p) for p in goals]
         for goal in data:
             validate_pose(goal)
@@ -376,7 +414,7 @@ class Mission(Node):
         survey = dict(self.survey_defaults)
         if mode == 'SURVEY' and data:
             survey['path_from_goals'] = True
-        return dict(mode=mode, goals=data, hold=h, survey=survey)
+        return dict(mode=mode, goals=data, hold=h, survey=survey, berth_id=berth_id)
 
     def line_follow_event(self, msg):
         event = (msg.data or '').strip()
@@ -419,6 +457,14 @@ class Mission(Node):
         except Exception as exc:
             self.fail_storage(exc)
             response.accepted, response.code, response.reason = False, 500, str(exc)
+        message = (f'Management request={request.request_id} command={request.command} '
+                   f'mode={request.mode} goals={len(request.goals)} '
+                   f'accepted={response.accepted} code={response.code}: {response.reason}')
+        # rclpy Humble fixes a call site's severity on first use.
+        if response.accepted:
+            self.get_logger().info(message)
+        else:
+            self.get_logger().warning(message)
         response.revision = self.core.revision
         return response
 
@@ -435,8 +481,11 @@ class Mission(Node):
             handle.abort()
             return result
         try:
-            goals = await self.geographic_goals(req.task.waypoints)
-            spec = self.specification(req.task.mode, goals, req.task.hold) if req.command in ('start', 'switch') else None
+            spec = None
+            if req.command in ('start', 'switch'):
+                goals = ([] if req.task.mode.upper() == 'BERTHING' else
+                         await self.geographic_goals(req.task.waypoints))
+                spec = self.specification(req.task.mode, goals, req.task.hold, req.task.berthing)
             if spec:
                 spec['loop'] = req.task.loop_execution
                 spec['policy'] = req.task.waypoint_policy.upper()
@@ -630,6 +679,7 @@ class Mission(Node):
         return RUNNING
 
     def cancel_navigation(self):
+        self.berthing.cancel()
         if self.nav_handle and not self.cancel_sent and not self.core.outer_terminal:
             self.cancel_sent = True
             self.nav_handle.cancel_goal_async()  # Response is not a terminal/idle acknowledgement.
@@ -790,6 +840,19 @@ class Mission(Node):
             response.status, response.reason = FAILURE, str(exc)
         return response
 
+    def complete_berthing_task(self, c, task):
+        # The remote BT v2 DockInterface/UndockInterface contains only the dock
+        # primitive. Finalize the business task here so the remote task tree
+        # stays byte-for-byte unchanged.
+        if task['state'] == 'COMPLETED':
+            return
+        task['index'], task['completed'] = 1, [0]
+        task['state'], task['intent'] = 'COMPLETED', 'END'
+        task['return_confirmation'] = False
+        c._persist('task_completed')
+        c.stop(cause='completed')
+        c.revision += 1
+
     def primitive(self, op):
         c, task = self.core, self.core.task
         if op == 'quiesce':
@@ -816,6 +879,26 @@ class Mission(Node):
             self.latch_survey_handover(event, outcome=outcome)
             self.cancel_navigation()
             return SUCCESS
+        if op in ('dock', 'undock'):
+            if not task or task['spec']['mode'] != op.upper():
+                return FAILURE
+            if task['state'] == 'COMPLETED':
+                return SUCCESS
+            if task['intent'] == 'END' or task['state'] in ('CANCELED', 'FAILED') or not c.runnable():
+                return FAILURE
+            status = self.berthing.execute(op.upper())
+            if status == SUCCESS:
+                if self.berthing.result != 'SUCCEEDED':
+                    return FAILURE
+                self.complete_berthing_task(c, task)
+                return SUCCESS
+            if status == FAILURE:
+                c.set_blocker('execution_failed', True)
+                feedback = self.berthing.feedback or {}
+                c.reason = (f"{feedback.get('phase', 'FAILED')} "
+                            f"({feedback.get('code', -1)}): {feedback.get('message', 'berthing failed')}")
+                return FAILURE
+            return status
         if not task or not c.runnable():
             return FAILURE
         if op == 'survey_prepare':
@@ -913,6 +996,8 @@ class Mission(Node):
         if op == 'commit':
             return c.commit_waypoint(c.execution)
         if op == 'complete':
+            if task['spec']['mode'] in ('DOCK', 'UNDOCK') and self.berthing.result != 'SUCCEEDED':
+                return FAILURE
             if task['spec']['mode'] == 'NAVIGATION' and task['index'] < len(task['spec']['goals']):
                 return FAILURE
             if task['spec']['mode'] == 'SURVEY' and self.survey_result not in (None, 'SUCCEEDED'):
@@ -925,6 +1010,8 @@ class Mission(Node):
                 c.stop(cause='lap_completed')
                 c.revision += 1
                 return SUCCESS
+            if task['spec']['mode'] in ('DOCK', 'UNDOCK'):
+                task['index'], task['completed'] = 1, [0]
             task['state'], task['intent'] = 'COMPLETED', 'END'
             task['return_confirmation'] = False
             c._persist('task_completed')
@@ -1017,8 +1104,9 @@ class Mission(Node):
                 and now - self.policy_changed_at >= self.planner_settle_time):
             self.active_stand_on = self.desired_stand_on
             c.set_blocker('planner_switch', False)
-        c.set_blocker('navigation_backend', self.backend_state != LifecycleState.PRIMARY_STATE_ACTIVE
-                      or now - self.backend_received > 2.)
+        needs_navigation = not c.task or c.task['spec']['mode'] not in ('DOCK', 'UNDOCK')
+        c.set_blocker('navigation_backend', needs_navigation and (
+            self.backend_state != LifecycleState.PRIMARY_STATE_ACTIVE or now - self.backend_received > 2.))
         holding = c.task if c.task and c.task['spec']['mode'] == 'HOLD' and c.runnable() else None
         if self.hold_clock_task:
             old = self.hold_clock_task
@@ -1046,6 +1134,7 @@ class Mission(Node):
         if c.frozen and c.cancel_scope == 'EXECUTION':
             self.cancel_navigation()
         try:
+            self.berthing.tick()
             self.child_results.tick()
             c.tick()
         except Exception as exc:
@@ -1091,7 +1180,11 @@ class Mission(Node):
         elif c.cancel_since is not None:
             state.reason = '; '.join(c.exit_obstacles(c.cancel_scope == 'EXECUTION')) or c.reason
         elif task and task['intent'] == 'PAUSE':
-            state.reason = ('NAVIGATION 已选择；请设置目标点或新建导航任务'
+            state.reason = ('靠离泊模式已选择；请点击“靠离泊打点”在地图设置目标后启动'
+                            if task['spec']['mode'] in ('DOCK', 'UNDOCK') and not task['spec']['goals'] else
+                            '靠离泊目标已设置；点击继续执行'
+                            if task['spec']['mode'] in ('DOCK', 'UNDOCK') else
+                            'NAVIGATION 已选择；请设置目标点或新建导航任务'
                             if task['spec']['mode'] == 'NAVIGATION' and not task['spec']['goals']
                             else '人工暂停；点击继续重新校验准入并规划未完成目标')
         elif c.blockers.get('navigation_backend'):
@@ -1100,6 +1193,10 @@ class Mission(Node):
             state.reason = 'HOLD 持续监测；越过外半径后返航，进入内半径后撤权并继续监测'
         else:
             state.reason = c.reason
+        if (task and task['spec']['mode'] in ('DOCK', 'UNDOCK') and self.berthing.operation
+                and self.berthing.operation['business_task_id'] == task['id'] and self.berthing.feedback):
+            feedback = self.berthing.feedback
+            state.reason += f"; {feedback['phase']} ({feedback['code']}): {feedback['message']}"
         state.phase = 'FAULT' if c.fault else (
             ('TRANSITIONING' if c.cancel_scope == 'EXECUTION' else 'RECOVERING')
             if c.cancel_since is not None else (
@@ -1154,6 +1251,13 @@ class Mission(Node):
             if task['state'] not in ('COMPLETED', 'CANCELED') and not c.runnable():
                 progress.state = progress.STATE_PAUSED
             progress.status_text = state.phase + ': ' + state.reason
+            if (task['spec']['mode'] in ('DOCK', 'UNDOCK') and self.berthing.operation
+                    and self.berthing.operation['business_task_id'] == task['id'] and self.berthing.feedback):
+                feedback = self.berthing.feedback
+                if task['state'] != 'COMPLETED':
+                    progress.progress_percent = feedback['progress']
+                progress.message, progress.error_code = feedback['message'], feedback['code']
+                progress.status_text += '; ' + feedback['phase'] + ': ' + feedback['message']
             self.progress_pub.publish(progress)
         self._clear_paths_on_mode_change(state.mode)
 

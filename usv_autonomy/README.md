@@ -97,7 +97,96 @@ ros2 service call /usv_1/autonomy/manage usv_interfaces/srv/ManageMission \
   request ID cannot capture a different anchor.
 - `reset_fault`: only succeeds after all execution/gate/producer evidence is
   quiet. It does not replenish budgets or resolve uncertain persistence.
-- DOCK/UNDOCK/BERTHING requests return 501 before disturbing the active task.
+- `DOCK` / `UNDOCK` use the reserved task-tree interfaces to call the
+  `usv_docking/action/Dock` / `usv_undocking/action/Undock` servers. `ManageMission`
+  accepts exactly one map-frame `goals` pose; loop execution is rejected.
+  `ManageTask` also accepts `task.mode=BERTHING`, `task.berthing.operation=DOCK`
+  or `UNDOCK`, `dock_pose` as the final target and `dock_id` as the berth identifier.
+  The stored/task-tree mode is normalized to DOCK or UNDOCK. `executor_plugin`
+  and `resume_phase` remain reserved and must be empty. Resume replans from the
+  measured current pose using the original target; it does not restore an internal
+  algorithm phase.
+- The BT v2 RViz panel's `DOCK` / `UNDOCK` buttons send `switch` with
+  `mode=DOCK` or `UNDOCK` and no goals. This selects a paused context and
+  cancels the old execution through the normal handoff; it never sends an Action
+  or resumes a previous target. Click **靠离泊打点** and drag a map target; the
+  dedicated `USV Berthing Goal` tool publishes `/autonomy/berthing_goal_pose`
+  and the panel submits a single-target DOCK/UNDOCK `start` request. The
+  dedicated tool never edits navigation waypoints, speed, policy or looping.
+  Session resume with no target returns 409. As a fallback, a pose on
+  `/autonomy/goal_pose` is also consumed while a berthing mode is paused, and
+  the old waypoint-table editor is not used for berthing. Navigation waypoints
+  are independent.
+- The panel also has a simulation-only **改变船位置** button. It selects the
+  dedicated RViz pose tool publishing `/<vessel>/sim/initialpose`; releasing a
+  drag stops current tasks and moves the Gazebo boat through `pose_placement`.
+  The button is disabled when `Simulation Tests` is false.
+- Build `usv_berthing_support`, `usv_docking` and `usv_undocking` before using these branches. The default
+  names resolve under the vessel namespace: `dock`, `undock`,
+  `docking_bridge/status`, `undocking_bridge/status`. Override `dock_action`,
+  `undock_action`, `dock_status_topic`, `undock_status_topic` for other deployments;
+  `berthing_timeout` defaults to 300 seconds. The action server and a fresh,
+  active, input-ready orchestrator heartbeat must exist before admission, otherwise
+  the request returns 501 without replacing the active task.
+- Managed Gazebo bringup (`usv_bringup` navigation with `autonomy_v2=true`)
+  now starts both backends by default (`launch_berthing=true`). For a standalone
+  `autonomy.launch.py`, explicitly set `launch_berthing:=true` together with
+  `simulation_thrusters:=true` or `simulation_backend:=true`. Do not additionally
+  start the standalone docking/undocking launches: their default output topics
+  target actuators directly.
+- Modular `usv_bringup` navigation defaults to `berthing_map_source=auto`:
+  simulation launches a live **Gazebo collision-geometry** map at 0.10 m on
+  `/<vessel>/docking/planning_map`, shared by Dock and Undock. It is simulation
+  truth, not sensor reconstruction. The same main RViz displays this input;
+  no trial script, saved snapshot, extra RViz, or precomputed test route is used.
+  The whole-system launch owns startup/shutdown. See
+  [地图接入说明](../../../docs/BERTHING_MAP_INTEGRATION.md).
+  Non-simulation `auto` retains sensor fusion. A direct `autonomy.launch.py`
+  invocation retains its previous `sensor` default; explicitly request `auto`
+  for simulation collision maps.
+- `berthing_map_source=sensor` selects previous chart+LiDAR fusion;
+  `provided` uses `berthing_map_topic` (default `/map`). The existing
+  `berthing_sensor_map=false` still selects the provided map under `auto`/`sensor`.
+  Collision-map mode keeps measured evidence on the separate sensor topic,
+  prohibits unknown-as-free, and uses a default 3 s map-age limit. Capture stamps
+  are never refreshed merely by republishing; request/TF/geometry failures do
+  not fall back to the coarse chart. `berthing_world_name` can select a world;
+  empty requires exactly one running world. This backend builds a persistent
+  native read-only client against Harmonic's `libgz-transport13-dev`; it does not
+  use Python Transport RPC. Initial discovery has a separate bootstrap budget;
+  map freshness is still checked against the conservative request-start stamp.
+  Both algorithms consume real joint
+  feedback on `/model/<vessel>/joint_state`. A GZ-to-ROS bridge forwards actual
+  `/vrx/contacts` events to `/<vessel>/berthing/contacts`, preserving required
+  contact monitoring. Planning and tracking paths are published by the backend on
+  the docking/undocking `path` and `trajectory` topics.
+  The measured 0.05 m/s and 0.05 rad/s stop criteria remain; the handoff allows
+  120 wall seconds because slow Gazebo simulation can advance only ~6 physics
+  seconds during the previous 30-second limit. Terminal codes/messages also
+  appear in `autonomy/state.reason` and `task_progress`.
+  The orchestrators keep STOP during planning, trajectory fitting and input
+  refresh, and select the algorithm source only after a matching-run TRACKING
+  status. The arbiter's short candidate watchdog therefore starts when the
+  controller is ready to produce commands; planning/input failures remain bounded
+  by the existing start and total Action timeouts.
+- Managed backend arbiters publish only private candidates. The existing
+  `cmd_vel_to_thruster` bridge remains the **single final actuator publisher**;
+  in DOCK/UNDOCK it selects the current backend's atomic four-channel sample.
+  Output requires matching current execution/attempt/epoch identities, an active
+  MotionPermit, fresh independent GateState permission, a live gate command,
+  a matching orchestrator run token and fresh odometry. Revocation, stale data,
+  overspeed or invalid/out-of-range candidates produce zero output. Navigation
+  continues to use the existing velocity controller. This launch path supports
+  the managed Gazebo backend; real-vessel actuator arbitration requires its own
+  deployment integration. Each backend Action task_id is the unique execution
+  token; the business task ID remains in autonomy/state and task_progress.
+- Pause, stop, safety preemption and authority loss cancel the active berthing
+  goal, including late acceptance. Cleanup requires both the Action terminal
+  result and a later matching-task orchestrator heartbeat proving no active goal,
+  no active algorithm, STOP source and zero arbiter output. Failure/stale status
+  blocks execution. The packaged `cancel_timeout` is 10 seconds, covering the
+  backend's default 5-second cancellation bound. Missing exit evidence leaves
+  the existing cancel-timeout fault latched. Success requires both the ROS succeeded status and result success/code=0.
 - `SURVEY` runs FollowReferencePath lawnmower surveying (default geometry from
   `survey.*` parameters, or `goals` as an explicit reference path). Wait timeout /
   stuck / `MANUAL_HANDOVER` latches `maritime_handover` so `MaritimeManualTakeover`

@@ -44,7 +44,7 @@ protected:
     manager = peer->create_service<Manage>("autonomy/manage", [this](
         const Manage::Request::SharedPtr request, Manage::Response::SharedPtr response) {
         requests.push_back(*request);
-        response->accepted = request->mode != "DOCK" && request->mode != "UNDOCK";
+        response->accepted = (request->mode != "DOCK" && request->mode != "UNDOCK") || berthing_ready;
         response->code = response->accepted ? (
           request->command == "start" || request->command == "switch" ||
           request->command == "resume_task" ? 202 : 200) : 501;
@@ -69,6 +69,8 @@ protected:
     state.waypoint_index = 1; state.waypoint_count = 3;
     state_publisher = peer->create_publisher<State>("autonomy/state", 10);
     goal_publisher = peer->create_publisher<geometry_msgs::msg::PoseStamped>("autonomy/goal_pose", 10);
+    berthing_goal_publisher = peer->create_publisher<geometry_msgs::msg::PoseStamped>(
+      "autonomy/berthing_goal_pose", 10);
     preview_sub = peer->create_subscription<Preview>("autonomy/draft_route",
       rclcpp::QoS(1).transient_local(),
       [this](Preview::ConstSharedPtr message) {previews.push_back(*message);});
@@ -89,7 +91,7 @@ protected:
     publish.stop(); spin.stop(); panel.reset(); loader.reset();
     for (auto & service : tests) {service.reset();}
     manager.reset(); reset.reset(); state_publisher.reset(); goal_publisher.reset();
-    preview_sub.reset(); peer.reset();
+    berthing_goal_publisher.reset(); preview_sub.reset(); peer.reset();
   }
   template<typename T> T * widget(const char * name) {return panel->findChild<T *>(name);}
   void click(const char * name)
@@ -123,6 +125,8 @@ protected:
   std::array<rclcpp::Service<SetBool>::SharedPtr, 4> tests;
   rclcpp::Publisher<State>::SharedPtr state_publisher;
   rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr goal_publisher;
+  rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr berthing_goal_publisher;
+  bool berthing_ready{false};
   rclcpp::Subscription<Preview>::SharedPtr preview_sub;
   std::vector<Preview> previews;
   State state;
@@ -265,6 +269,41 @@ TEST_F(PanelContract, ChangingVesselClearsOldDraftAndPublishesNewTopicOnly)
   EXPECT_TRUE(requests.empty());
 }
 
+TEST_F(PanelContract, PlacementAndBerthingButtonsUseDedicatedToolsAndTopics)
+{
+  EXPECT_TRUE(widget<QPushButton>("set_vessel_pose")->isEnabled());
+  click("set_vessel_pose");
+  EXPECT_TRUE(widget<QLabel>("management_response")->text().contains("本船位置"));
+  EXPECT_EQ(widget<QTableWidget>("waypoints")->rowCount(), 0);
+  berthing_ready = true;
+  management("switch_dock", 1);
+  EXPECT_EQ(requests.back().command, "switch");
+  EXPECT_EQ(requests.back().mode, "DOCK");
+  EXPECT_TRUE(requests.back().goals.empty());
+  state.task_id = "dock-task"; state.mode = "DOCK";
+  state.phase = "PAUSED"; state.user_intent = "PAUSE"; state.waypoint_count = 0;
+  ASSERT_TRUE(waitFor([&]() {return widget<QPushButton>("switch_dock")->isChecked();}));
+  click("set_berthing_position");
+  EXPECT_TRUE(widget<QLabel>("management_response")->text().contains("靠离泊目标"));
+  geometry_msgs::msg::PoseStamped goal;
+  goal.header.frame_id = "map";
+  goal.pose.position.x = 45.; goal.pose.position.y = 67.;
+  goal.pose.orientation.z = -std::sqrt(.5); goal.pose.orientation.w = std::sqrt(.5);
+  berthing_goal_publisher->publish(goal);
+  ASSERT_TRUE(waitFor([&]() {return requests.size() == 2 &&
+    widget<QPushButton>("pause_task")->isEnabled();}));
+  const auto & request = requests.back();
+  EXPECT_EQ(request.command, "start"); EXPECT_EQ(request.mode, "DOCK");
+  EXPECT_EQ(request.waypoint_policy, "REQUIRED");
+  ASSERT_EQ(request.goals.size(), 1u);
+  EXPECT_DOUBLE_EQ(request.goals[0].pose.position.x, 45.);
+  EXPECT_DOUBLE_EQ(request.goals[0].pose.position.y, 67.);
+  EXPECT_NEAR(request.goals[0].pose.orientation.z, -std::sqrt(.5), 1.e-6);
+  EXPECT_NEAR(request.goals[0].pose.orientation.w, std::sqrt(.5), 1.e-6);
+  EXPECT_TRUE(request.speeds.empty());
+  EXPECT_EQ(widget<QTableWidget>("waypoints")->rowCount(), 0);
+}
+
 TEST_F(PanelContract, LifecycleHoldDockAndResetUseTheirOwnContracts)
 {
   management("pause_task", 1); management("resume_task", 2); management("stop_task", 3);
@@ -351,6 +390,7 @@ TEST_F(PanelContract, DisabledTestControlsRemainVisibleAndChineseButtonGlyphsAre
   config.mapSetValue("Simulation Tests", false);
   panel->load(config);
   ASSERT_TRUE(waitFor([&]() {return !widget<QPushButton>("test_emergency_on")->isEnabled();}));
+  EXPECT_FALSE(widget<QPushButton>("set_vessel_pose")->isEnabled());
   auto tabs = widget<QTabWidget>("task_tabs");
   for (int i=0; i<tabs->count(); ++i) {
     if (tabs->tabText(i) == "测试") {EXPECT_TRUE(tabs->isTabVisible(i));}

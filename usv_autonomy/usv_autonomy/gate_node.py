@@ -15,7 +15,7 @@ from sensor_msgs_py import point_cloud2
 from std_msgs.msg import Bool
 from tf2_ros import Buffer, TransformListener, TransformException
 from usv_interfaces.msg import (
-    ActuatorCommand, ControlAuthorityState, GateState, ManagedMotion,
+    ActuatorCommand, AutonomyState, ControlAuthorityState, GateState, ManagedMotion,
     MotionPermit, SafetyConstraintState, MaritimeRuleDecision,
 )
 from usv_interfaces.srv import ResetSafetyLatch
@@ -65,6 +65,9 @@ class MotionGate(Node):
         self.regular_constraint = (False, 0., float('-inf'))
         self.test_maritime_wait = False
         self.test_emergency = False
+        self.task_mode = ''
+        self.create_subscription(AutonomyState, 'autonomy/state',
+                                 lambda msg: setattr(self, 'task_mode', msg.mode), 1)
         self.stand_on_enabled = param('left_crossing_stand_on', False)
         self.maritime_time = float('-inf')
         self.maritime_event = ''
@@ -284,9 +287,18 @@ class MotionGate(Node):
         cap = self.slow_speed if self.require_radar and self.closest < self.slow_distance else self.max_speed
         regular_allowed, regular_cap, regular_received = self.regular_constraint
         regular_allowed = regular_allowed and now - regular_received <= .5
-        maritime_allowed = (not self.stand_on_enabled or
-                            (now - self.maritime_time <= 1.0 and not self.maritime_blocked))
-        maritime_allowed = maritime_allowed and not self.maritime_event
+        # COLREGS stand-on / observation freshness is a navigation policy.
+        # While a precision DOCK/UNDOCK execution is active the docking
+        # monitor, permit and arbiter own the vessel; a stale rules sample
+        # must not revoke the gate and cancel the tracking run. An explicit
+        # maritime handover event still stops berthing.
+        if self.task_mode in ('DOCK', 'UNDOCK'):
+            maritime_allowed = not self.maritime_event
+        else:
+            maritime_allowed = (
+                not self.stand_on_enabled or
+                (now - self.maritime_time <= 1.0 and not self.maritime_blocked))
+            maritime_allowed = maritime_allowed and not self.maritime_event
         self.gate.safety = (allowed and regular_allowed and not self.test_maritime_wait and maritime_allowed,
                             min(cap, self.permit_cap, regular_cap), now)
         intent, velocity, reason = self.gate.output()

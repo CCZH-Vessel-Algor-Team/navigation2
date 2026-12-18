@@ -18,6 +18,10 @@
 #include <QUuid>
 #include <QVBoxLayout>
 #include "pluginlib/class_list_macros.hpp"
+#include "rviz_common/display_context.hpp"
+#include "rviz_common/properties/property.hpp"
+#include "rviz_common/tool.hpp"
+#include "rviz_common/tool_manager.hpp"
 
 namespace nav2_rviz_plugins
 {
@@ -128,6 +132,7 @@ UsvAutonomyPanel::UsvAutonomyPanel(QWidget * parent) : Panel(parent)
   goals_ = new QTableWidget(0, 4);
   goals_->setObjectName("waypoints");
   goals_->setHorizontalHeaderLabels({"X", "Y", "航向°", "速度"});
+  goals_->setToolTip("导航任务使用全部航点；靠离泊使用独立的“靠离泊打点”工具。");
   goals_->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
   goals_->verticalHeader()->setVisible(false);
   goals_->setMinimumHeight(70);
@@ -153,7 +158,7 @@ UsvAutonomyPanel::UsvAutonomyPanel(QWidget * parent) : Panel(parent)
   connect(loop_, &QCheckBox::toggled, this, [this]() {publishRoutePreview();});
   options->addWidget(policy_); options->addWidget(loop_);
   navigation_layout->addLayout(options);
-  auto preview_hint = new QLabel("橙色连线：待用航线示意（非避障规划路径）；取点不会启动航行");
+  auto preview_hint = new QLabel("橙色连线：待用导航航线示意；取点不会启动航行。靠离泊请先切换模式，再用“靠离泊打点”工具设置目标。");
   preview_hint->setWordWrap(true);
   navigation_layout->addWidget(preview_hint);
   left->addWidget(navigation);
@@ -273,12 +278,20 @@ UsvAutonomyPanel::UsvAutonomyPanel(QWidget * parent) : Panel(parent)
   }
   management("switch_navigation")->setToolTip("切回暂存导航任务并暂停；点击继续后执行剩余航点，保留进度与预算");
   management("switch_hold")->setToolTip("按模式页选择手动锚点或切入时当前位置；切回已有 HOLD 更新锚点并暂停，点击继续后执行");
-  management("switch_dock")->setToolTip("切换到靠泊模式；后端未实现时返回 501 并保留当前模式");
-  management("switch_undock")->setToolTip("切换到离泊模式；后端未实现时返回 501 并保留当前模式");
+  management("switch_dock")->setToolTip("只选择靠泊模式并暂停；随后点击“靠离泊打点”，在地图选择位置和最终艏向后启动");
+  management("switch_undock")->setToolTip("只选择离泊模式并暂停；随后用“靠离泊打点”指定目标位置和最终艏向");
   auto survey = management("switch_survey");
   survey->setCheckable(true);
   survey->setToolTip("进入测绘循线，使用默认测线；无需另开测绘面板。模式确认后点继续执行");
-  mode_buttons->addWidget(survey, 1, 0, 1, static_cast<int>(mode_names.size()));
+  vessel_pose_button_ = button("改变船位置（仿真）", "set_vessel_pose");
+  vessel_pose_button_->setToolTip("仅仿真：点击后在地图点击并拖动设置本船位置和艏向；会先停止当前任务");
+  connect(vessel_pose_button_, &QPushButton::clicked, this, &UsvAutonomyPanel::setVesselPose);
+  berthing_position_button_ = button("靠离泊打点", "set_berthing_position");
+  berthing_position_button_->setToolTip("先选择靠泊或离泊模式；点击本按钮后在地图点击并拖动设置目标位置和最终艏向，松开即启动所选模式");
+  connect(berthing_position_button_, &QPushButton::clicked, this, &UsvAutonomyPanel::setBerthingPosition);
+  mode_buttons->addWidget(vessel_pose_button_, 1, 0);
+  mode_buttons->addWidget(berthing_position_button_, 1, 1);
+  mode_buttons->addWidget(survey, 1, 2, 1, 2);
   common_layout->addWidget(management("pause_task"), 0, 0);
   common_layout->addWidget(management("resume_task"), 0, 1);
   common_layout->addWidget(management("stop_task"), 1, 0, 1, 2);
@@ -337,6 +350,11 @@ UsvAutonomyPanel::UsvAutonomyPanel(QWidget * parent) : Panel(parent)
   root->setContentsMargins(4, 4, 4, 4);
   root->addWidget(state_label_); root->addWidget(gate_label_);
   root->addWidget(modes);
+  berthing_status_ = new QLabel;
+  berthing_status_->setObjectName("berthing_status");
+  berthing_status_->setWordWrap(true);
+  berthing_status_->setTextFormat(Qt::PlainText);
+  root->addWidget(berthing_status_);
   root->addWidget(tabs_, 1); root->addWidget(response_);
   timer_ = new QTimer(this);
   connect(timer_, &QTimer::timeout, this, &UsvAutonomyPanel::poll);
@@ -451,6 +469,9 @@ void UsvAutonomyPanel::bind()
   goal_sub_ = node_->create_subscription<geometry_msgs::msg::PoseStamped>(
     (prefix() + "/autonomy/goal_pose").toStdString(), 10,
     [this](geometry_msgs::msg::PoseStamped::ConstSharedPtr pose) {collect(*pose);});
+  berthing_goal_sub_ = node_->create_subscription<geometry_msgs::msg::PoseStamped>(
+    (prefix() + "/autonomy/berthing_goal_pose").toStdString(), 10,
+    [this](geometry_msgs::msg::PoseStamped::ConstSharedPtr pose) {startBerthing(*pose);});
   frame_label_->setText("航点坐标系: " + frame_ + "；工具 Topic: " + prefix() + "/autonomy/goal_pose");
   gate_label_->setText("输出门控：等待当前船舶状态");
   response_->setText("已连接 " + namespace_ + "；此前请求的结果以原船状态为准。");
@@ -461,6 +482,68 @@ bool UsvAutonomyPanel::fresh() const
 {
   return have_state_ && !state_.boot_id.empty() &&
          std::chrono::steady_clock::now() - received_ < std::chrono::seconds(1);
+}
+
+void UsvAutonomyPanel::setVesselPose()
+{
+  if (namespace_edit_->text().trimmed() != namespace_) {
+    response_->setText("请先连接所填写的船舶命名空间"); return;
+  }
+  if (!simulation_tests_) {
+    response_->setText("仅仿真测试模式支持改变船位置"); return;
+  }
+  if (auto context = getDisplayContext()) {
+    auto tools = context->getToolManager();
+    rviz_common::Tool * pose = nullptr;
+    for (int index = 0; index < tools->numTools(); ++index) {
+      auto candidate = tools->getTool(index);
+      if (candidate->getClassId() == "nav2_rviz_plugins/USV Placement Pose") {pose = candidate; break;}
+    }
+    if (!pose) {pose = tools->addTool("nav2_rviz_plugins/USV Placement Pose");}
+    if (pose) {
+      pose->getPropertyContainer()->subProp("Topic")->setValue(prefix() + "/sim/initialpose");
+      tools->setCurrentTool(pose);
+    }
+  }
+  response_->setText("在地图点击并拖动设置本船位置和艏向；松开后停止当前任务并移动仿真船");
+}
+
+void UsvAutonomyPanel::setBerthingPosition()
+{
+  if (namespace_edit_->text().trimmed() != namespace_) {
+    response_->setText("请先连接所填写的船舶命名空间"); return;
+  }
+  if (!fresh() || (state_.mode != "DOCK" && state_.mode != "UNDOCK")) {
+    response_->setText("请先选择靠泊或离泊模式，等待模式确认后再打点"); return;
+  }
+  if (state_.phase == "TRANSITIONING" || state_.phase == "RECOVERING") {
+    response_->setText("等待模式切换完成后再靠离泊打点"); return;
+  }
+  if (auto context = getDisplayContext()) {
+    auto tools = context->getToolManager();
+    rviz_common::Tool * goal = nullptr;
+    for (int index = 0; index < tools->numTools(); ++index) {
+      auto candidate = tools->getTool(index);
+      if (candidate->getClassId() == "nav2_rviz_plugins/USV Berthing Goal") {goal = candidate; break;}
+    }
+    if (!goal) {goal = tools->addTool("nav2_rviz_plugins/USV Berthing Goal");}
+    if (goal) {
+      goal->getPropertyContainer()->subProp("Topic")->setValue(prefix() + "/autonomy/berthing_goal_pose");
+      tools->setCurrentTool(goal);
+    }
+  }
+  response_->setText("在地图点击并拖动设置靠离泊目标位置和最终艏向；松开鼠标后启动" +
+    QString(state_.mode == "DOCK" ? "靠泊" : "离泊"));
+}
+
+void UsvAutonomyPanel::startBerthing(const geometry_msgs::msg::PoseStamped & pose)
+{
+  if (!fresh() || (state_.mode != "DOCK" && state_.mode != "UNDOCK") ||
+    state_.phase == "TRANSITIONING" || state_.phase == "RECOVERING")
+  {
+    response_->setText("靠离泊目标未提交：请先选择靠泊或离泊，等待模式切换完成后重新打点"); return;
+  }
+  manage("start", state_.mode, &pose);
 }
 
 void UsvAutonomyPanel::addWaypoint(double x, double y, double yaw, double speed)
@@ -559,7 +642,8 @@ void UsvAutonomyPanel::collect(const geometry_msgs::msg::PoseStamped & pose)
   addWaypoint(p.x, p.y, yaw * 180. / std::acos(-1.), speed_->value());
 }
 
-void UsvAutonomyPanel::manage(const std::string & command, const std::string & mode)
+void UsvAutonomyPanel::manage(const std::string & command, const std::string & mode,
+  const geometry_msgs::msg::PoseStamped * berthing_target)
 {
   if (namespace_edit_->text().trimmed() != namespace_) {
     response_->setText("请先连接所填写的船舶命名空间"); return;
@@ -606,6 +690,18 @@ void UsvAutonomyPanel::manage(const std::string & command, const std::string & m
     }
     request->waypoint_policy = policy_->currentText().toStdString();
     request->loop_execution = loop_->isChecked();
+  }
+  if ((mode == "DOCK" || mode == "UNDOCK") && command == "start") {
+    if (!berthing_target) {response_->setText("请使用靠离泊打点工具指定目标"); return;}
+    const auto & p = berthing_target->pose.position;
+    const auto & q = berthing_target->pose.orientation;
+    if (berthing_target->header.frame_id != frame_.toStdString() ||
+      !std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z) ||
+      !std::isfinite(q.x) || !std::isfinite(q.y) || !std::isfinite(q.z) || !std::isfinite(q.w) ||
+      std::abs(q.x*q.x + q.y*q.y + q.z*q.z + q.w*q.w - 1.) > .02)
+    {response_->setText("靠离泊目标坐标系、位置或艏向无效，请重新打点"); return;}
+    request->goals.push_back(*berthing_target);
+    request->waypoint_policy = "REQUIRED";
   }
   if (mode == "HOLD") {
     if (inner_->value() >= outer_->value()) {response_->setText("HOLD 内半径必须小于外半径"); return;}
@@ -701,6 +797,21 @@ void UsvAutonomyPanel::render()
   }
   const bool matching = namespace_edit_->text().trimmed() == namespace_;
   const bool ready = matching && fresh() && manager_ && manager_->service_is_ready() && pending_ == Pending::NONE;
+  const bool berthing = fresh() && (state_.mode == "DOCK" || state_.mode == "UNDOCK");
+  berthing_status_->setVisible(berthing);
+  if (berthing) {berthing_status_->setText(QString::fromStdString(state_.reason));}
+  if (vessel_pose_button_) {
+    vessel_pose_button_->setEnabled(matching && simulation_tests_ && pending_ == Pending::NONE);
+    vessel_pose_button_->setToolTip(simulation_tests_ ?
+      "仅仿真：点击后在地图点击并拖动设置本船位置和艏向；会先停止当前任务" :
+      "仅仿真测试模式支持改变船位置");
+  }
+  if (berthing_position_button_) {
+    berthing_position_button_->setEnabled(matching && pending_ == Pending::NONE);
+    berthing_position_button_->setToolTip(!berthing ?
+      "请先选择靠泊或离泊模式，再点击本按钮在地图打点" :
+      "在地图点击并拖动设置靠离泊目标位置和最终艏向；松开即启动");
+  }
   if (fresh()) {
     QStringList blockers;
     for (const auto & blocker : state_.blockers) {blockers.append(QString::fromStdString(blocker));}
@@ -729,7 +840,7 @@ void UsvAutonomyPanel::render()
     }
     if (name == "pause_task" || name == "resume_task" || name == "stop_task") {
       enabled = enabled && !state_.task_id.empty() && state_.user_intent != "END";
-      if (name == "resume_task" && state_.mode == "NAVIGATION" && state_.waypoint_count == 0) {
+      if (name == "resume_task" && (state_.mode == "NAVIGATION" || berthing) && state_.waypoint_count == 0) {
         enabled = false;
       }
     }

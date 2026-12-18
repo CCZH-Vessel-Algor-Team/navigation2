@@ -28,5 +28,15 @@
          base_class_type="rviz_common::Tool">
     <description>Collect map waypoints and heading for the USV task panel.</description>
   </class>
+  <class name="nav2_rviz_plugins/USV Berthing Goal"
+         type="nav2_rviz_plugins::UsvBerthingGoalTool"
+         base_class_type="rviz_common::Tool">
+    <description>Dedicated map target picker for DOCK/UNDOCK berthing execution.</description>
+  </class>
+  <class name="nav2_rviz_plugins/USV Placement Pose"
+         type="nav2_rviz_plugins::UsvPlacementTool"
+         base_class_type="rviz_common::Tool">
+    <description>Simulation-only vessel position and heading placement tool.</description>
+  </class>
 
 </library>

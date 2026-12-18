@@ -20,7 +20,9 @@ class RulesNode(Node):
         super().__init__('usv_maritime_rules_v2')
         def param(name, value):
             return self.declare_parameter(name, value).value
-        self.rules = MaritimeRules(monotonic, param('observe_time', 5.0),
+        self.rules = MaritimeRules(
+            lambda: self.get_clock().now().nanoseconds * 1e-9,
+            param('observe_time', 5.0),
             param('clear_time', 5.0), param('observation_timeout', 1.5),
             param('dcpa_improvement', 10.0), param('release_dcpa', 40.0), param('wait_risk', 2),
             missing_target_timeout=param('missing_target_timeout', 5.0),

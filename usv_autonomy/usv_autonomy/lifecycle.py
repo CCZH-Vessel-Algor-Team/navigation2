@@ -9,6 +9,13 @@ import uuid
 
 FAILURE, SUCCESS, RUNNING = 0, 1, 2
 TASK_BLOCKERS = {'retry_exhausted', 'execution_failed', 'nonretryable_failure', 'hold_timeout'}
+# COLREGS supervision and stand-on routing are navigation policies. Once a
+# berth execution has been admitted, the docking monitor, permit and arbiter
+# own the vessel; a stale/unknown rules sample must not cancel the precision
+# docking and immediately re-trigger it (observed as repeated 2-6 s cancels).
+BERTHING_SUPERVISORY_BLOCKERS = {
+    'rules_unknown', 'maritime', 'stand_on_reference', 'planner_switch',
+}
 
 
 def identity():
@@ -54,6 +61,7 @@ class Coordinator:
         self.retry_wait = retry_wait
         self.recovery_started = None
         self.result = None
+        self.berthing_admission = lambda mode, spec: 'docking executor unavailable'
         self.last_failure_retryable = False
         self.reason = 'startup: waiting for fresh inputs and idle producer'
         # Restart never revives an execution or silently restores user RUN intent.
@@ -79,6 +87,13 @@ class Coordinator:
                 monotonic_time=self.clock(), data=data or {}))
 
     def set_blocker(self, key, active):
+        if (active and self.task
+                and self.task['spec']['mode'] in ('DOCK', 'UNDOCK')
+                and key in BERTHING_SUPERVISORY_BLOCKERS):
+            # The execution is inside the berth. Keep the supervisory blocker
+            # out of runnable() so the BT does not quiesce and cancel it.
+            self.blockers.pop(key, None)
+            return
         before = bool(self.blockers.get(key))
         if active:
             self.blockers[key] = True
@@ -195,6 +210,9 @@ class Coordinator:
     def select_task(self, task):
         for key in TASK_BLOCKERS:
             self.blockers.pop(key, None)
+        if task['spec']['mode'] in ('DOCK', 'UNDOCK'):
+            for key in BERTHING_SUPERVISORY_BLOCKERS:
+                self.blockers.pop(key, None)
         self.task = task
         for key in task.get('blocked_reasons', []):
             self.blockers[key] = True
@@ -209,6 +227,19 @@ class Coordinator:
                     reservation=None, recovery_seconds=0.0, recovery_open=False,
                     budget_uncertain=False, return_confirmation=False,
                     hold_anchor=spec.get('hold', {}).get('anchor'), hold_returns=0, hold_elapsed=0.0)
+
+    def set_berthing_target(self, pose):
+        task = self.task
+        if not task or task['spec']['mode'] not in ('DOCK', 'UNDOCK'):
+            return False, 'no active DOCK/UNDOCK mode'
+        if task['intent'] != 'PAUSE' or task['state'] in ('COMPLETED', 'CANCELED'):
+            return False, 'berthing target can only be changed while paused'
+        validate_pose(pose)
+        task['spec']['goals'] = [copy.deepcopy(pose)]
+        task['state'] = 'PAUSED'
+        self._persist('berthing_target_set')
+        self.revision += 1
+        return True, 'berthing target set; click Continue to execute'
 
     def navigation_admission(self):
         if self.task and self.task['spec']['mode'] != 'NAVIGATION':
@@ -250,13 +281,36 @@ class Coordinator:
             if hold and hold['state'] not in ('COMPLETED', 'CANCELED'):
                 selected_hold = copy.deepcopy(spec['hold'])
                 command, task_id = 'select_task', hold['id']
+        if (command == 'switch' and spec and spec.get('mode') in ('DOCK', 'UNDOCK')
+                and not spec.get('goals')):
+            if not task_id:
+                return False, 400, 'task_id and spec required'
+            mode = spec['mode']
+            if spec.get('loop'):
+                return False, 400, 'DOCK/UNDOCK do not support loop execution'
+            if task_id in self.tasks:
+                return False, 409, 'task ID already exists; use resume_task or a new ID'
+            target = self.new_task(task_id, spec)
+            target['intent'], target['state'] = 'PAUSE', 'PAUSED'
+            with self.store.transaction():
+                self.store.save(target, 'berthing_mode_created')
+            self.tasks[task_id] = target
+            command = 'select_task'
         if command in ('start', 'switch'):
             if not spec or not task_id:
                 return False, 400, 'task_id and spec required'
             mode = spec['mode']
-            if mode in ('DOCK', 'UNDOCK', 'BERTHING'):
-                return False, 501, 'docking executor unavailable'
-            if mode not in ('NAVIGATION', 'HOLD', 'SURVEY'):
+            if mode in ('DOCK', 'UNDOCK'):
+                denial = self.berthing_admission(mode, spec)
+                if denial:
+                    return False, 501, denial
+                goals = spec.get('goals', [])
+                if len(goals) != 1:
+                    return False, 400, 'DOCK/UNDOCK require exactly one target pose'
+                validate_pose(goals[0])
+                if spec.get('loop'):
+                    return False, 400, 'DOCK/UNDOCK do not support loop execution'
+            if mode not in ('NAVIGATION', 'HOLD', 'SURVEY', 'DOCK', 'UNDOCK'):
                 return False, 400, 'unsupported mode'
             if mode == 'NAVIGATION' and not spec.get('goals'):
                 return False, 400, 'empty goals'
@@ -319,6 +373,9 @@ class Coordinator:
             target = self.tasks.get(task_id)
             if not target or target['state'] in ('COMPLETED', 'CANCELED'):
                 return False, 409, 'task not resumable'
+            if (command == 'resume_task' and target['spec']['mode'] in ('DOCK', 'UNDOCK')
+                    and not target['spec'].get('goals')):
+                return False, 409, '靠离泊模式已选择；请点击“靠离泊打点”在地图设置目标后启动'
             if command == 'resume_task' and target['spec']['mode'] == 'NAVIGATION':
                 denial = self.navigation_admission()
                 if denial:
@@ -344,7 +401,10 @@ class Coordinator:
             if not selecting:
                 target['return_confirmation'] = False
             target['state'] = 'PAUSED' if selecting else 'READY'
-            message = ('mode selected; click Continue to execute remaining task' if selecting
+            message = ('靠离泊模式已选择；请点击“靠离泊打点”在地图设置目标后启动'
+                       if selecting and target['spec']['mode'] in ('DOCK', 'UNDOCK')
+                       and not target['spec'].get('goals') else
+                       'mode selected; click Continue to execute remaining task' if selecting
                        else 'transition accepted')
             with self.store.transaction():
                 self.store.save(target, 'mode_selected' if selecting else 'resume_requested')
@@ -375,6 +435,8 @@ class Coordinator:
             return False, 409, 'terminal task requires a new start'
         waiting = False
         if command == 'resume':
+            if self.task['spec']['mode'] in ('DOCK', 'UNDOCK') and not self.task['spec'].get('goals'):
+                return False, 409, '靠离泊模式已选择；请点击“靠离泊打点”在地图设置目标后启动'
             if self.task['spec']['mode'] == 'NAVIGATION' and not self.task['spec'].get('goals'):
                 return False, 409, 'NAVIGATION 已选择；请先设置目标点或新建导航任务'
             # A late, independently confirmed terminal result can complete the

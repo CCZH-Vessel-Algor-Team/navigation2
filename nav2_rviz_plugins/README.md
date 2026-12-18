@@ -4,6 +4,8 @@ This package retains standard Nav2 plugins and adds:
 
 - `nav2_rviz_plugins/USV Autonomy`: managed task panel, displayed as **USV BT v2**.
 - `nav2_rviz_plugins/USV Goal`: **USV Test Goal**, shortcut **U**, map position/heading collection.
+- `nav2_rviz_plugins/USV Berthing Goal`: **靠离泊打点**, shortcut **B**, dedicated single-target DOCK/UNDOCK target picker.
+- `nav2_rviz_plugins/USV Placement Pose`: **改变船位置**, shortcut **P**, simulation-only vessel position/heading placement (`/<vessel>/sim/initialpose`).
 
 The CCS simulation entry generates a configuration from its existing
 three-vision/mmwave RViz template, preserving its panels, tools, views and saved
@@ -45,6 +47,12 @@ clears its preview, with a short marker lifetime as fallback.
 5. Pause/resume/stop are on the common tab. Enter a suspended task ID on the
    mode-parameters tab to resume a specific stored task. DOCK/UNDOCK report 501
    while their executor is unavailable and leave the current mode selected.
+6. After selecting DOCK/UNDOCK, click **靠离泊打点** and drag the map target. The
+   dedicated tool publishes `/<vessel>/autonomy/berthing_goal_pose` and submits
+   one target without touching navigation waypoints, speed, policy or looping.
+7. In simulation (`Simulation Tests`) click **改变船位置（仿真）**, then click and
+   drag on the map to move the Gazebo boat via `/<vessel>/sim/initialpose` and
+   `pose_placement`; the current task is stopped first.
 
 HOLD continuously monitors its saved anchor: crossing the outer radius starts
 a return, entering the inner radius cancels that return and revokes motion, and

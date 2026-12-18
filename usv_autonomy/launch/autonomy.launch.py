@@ -38,6 +38,19 @@ def generate_launch_description():
         base = ns + '/base_link' if ns else 'base_link'
         common = [arg('autonomy_params'), {'use_sim_time': simulated, 'enable_simulation_tests': tests,
                                          'left_crossing_stand_on': stand_on}]
+        # Wall-clock action budget. Docking/undocking references last tens of
+        # simulation seconds; at the observed ~0.16 simulation real-time
+        # factor a 300 s wall limit expires before undocking stage two can
+        # start. Keep the configured real-vessel value unless overridden.
+        berthing_timeout_arg = arg('berthing_timeout').strip()
+        berthing_timeout = (
+            float(berthing_timeout_arg) if berthing_timeout_arg
+            else (1800.0 if simulated else None)
+        )
+        if berthing_timeout is not None and (
+                berthing_timeout <= 0.0 or berthing_timeout != berthing_timeout
+                or berthing_timeout == float('inf')):
+            raise ValueError('berthing_timeout must be finite and positive')
         situation_topic = ('/' + ns + '/maritime/stand_on_situations' if ns else
                            '/maritime/stand_on_situations') if stand_on else arg('situation_topic')
         nodes = [
@@ -49,7 +62,9 @@ def generate_launch_description():
                      'navigation_tree': bt_share + '/trees/navigate_to_pose.xml',
                      'navigation_through_tree': bt_share + '/trees/navigate_through_poses.xml',
                      'stand_on_navigation_tree': bt_share + '/trees/stand_on_to_pose.xml',
-                     'stand_on_navigation_through_tree': bt_share + '/trees/stand_on_through_poses.xml'}],
+                     'stand_on_navigation_through_tree': bt_share + '/trees/stand_on_through_poses.xml'}]
+                    + ([{'berthing_timeout': berthing_timeout}]
+                       if berthing_timeout is not None else []),
                  remappings=[('/tf', 'tf'), ('/tf_static', 'tf_static')]),
             Node(package='usv_autonomy', executable='motion_gate', namespace=ros_namespace, output='screen',
                  parameters=common + [{'radar_frame': base}],
@@ -143,6 +158,14 @@ def generate_launch_description():
                 name='lifecycle_manager_bt_v2', namespace=ros_namespace, output='screen',
                 parameters=[{'use_sim_time': simulated, 'autostart': True,
                     'node_names': ['planner_server', 'controller_server', 'behavior_server', 'bt_navigator']}]))
+        if arg('launch_berthing').lower() == 'true':
+            if not (arg('simulation_thrusters').lower() == 'true' or arg('simulation_backend').lower() == 'true'):
+                raise ValueError('managed berthing requires the sole Gazebo managed thruster bridge')
+            from usv_autonomy.berthing_launch import managed_berthing_nodes
+            nodes.extend(managed_berthing_nodes(ns, simulated, arg('berthing_map_topic'),
+                 float(arg('berthing_map_max_age')), arg('berthing_model_manifest'),
+                 arg('berthing_sensor_map').lower() == 'true',
+                 arg('berthing_map_source'), arg('berthing_world_name')))
         if arg('simulation_thrusters').lower() == 'true':
             thruster_parameters = [arg('thruster_params')] if arg('thruster_params') else []
             nodes.append(Node(package='usv_sim_full', executable='cmd_vel_to_thruster', namespace=ros_namespace,
@@ -158,6 +181,21 @@ def generate_launch_description():
         DeclareLaunchArgument('rules_checkpoint', default_value='',
                               description='Optional explicit checkpoint; empty preserves autonomy_params/default'),
         DeclareLaunchArgument('launch_nav2', default_value='true'),
+        DeclareLaunchArgument('launch_berthing', default_value='false',
+            description='Launch both berthing Actions with private outputs; Gazebo managed bridge only.'),
+        DeclareLaunchArgument('berthing_map_topic', default_value='/map'),
+        DeclareLaunchArgument('berthing_sensor_map', default_value='true',
+            description='Plan A: fuse static map with live forward-LiDAR grid for berthing planning.'),
+        DeclareLaunchArgument('berthing_map_source', default_value='sensor',
+            description='auto/sensor/gazebo_collision/provided; collision geometry is simulation-only.'),
+        DeclareLaunchArgument('berthing_world_name', default_value='',
+            description='Collision map: empty discovers the single running Gazebo world; no saved-file fallback.'),
+        DeclareLaunchArgument('berthing_model_manifest', default_value='',
+            description='Generated Gazebo robot model manifest; match controller damping to the active vessel.'),
+        DeclareLaunchArgument('berthing_map_max_age', default_value='0.0',
+            description='0 for a latched static map; set a positive ROS age limit for a live sensor map.'),
+        DeclareLaunchArgument('berthing_timeout', default_value='',
+            description='Wall-clock DOCK/UNDOCK action budget in seconds; empty uses 1800 s when use_sim_time is true, otherwise the configured autonomy_params value.'),
         DeclareLaunchArgument('nav2_params', default_value=''),
         DeclareLaunchArgument('authority_adapter', default_value='true'),
         DeclareLaunchArgument('fcu_state_topic', default_value='/usv1/cc/state'),

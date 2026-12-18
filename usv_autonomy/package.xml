@@ -5,6 +5,9 @@
   <maintainer email="dev@usv.local">USV team</maintainer><license>Apache-2.0</license>
   <buildtool_depend>ament_python</buildtool_depend>
   <exec_depend>rclpy</exec_depend><exec_depend>usv_interfaces</exec_depend>
+  <exec_depend>usv_berthing_support</exec_depend>
+  <exec_depend>usv_docking</exec_depend><exec_depend>usv_undocking</exec_depend>
+  <exec_depend>ros_gz_bridge</exec_depend><exec_depend>ros_gz_interfaces</exec_depend>
   <exec_depend>nav2_msgs</exec_depend><exec_depend>usv_nav_msgs</exec_depend><exec_depend>nav_msgs</exec_depend>
   <exec_depend>std_msgs</exec_depend><exec_depend>std_srvs</exec_depend>
   <exec_depend>sensor_msgs</exec_depend><exec_depend>sensor_msgs_py</exec_depend>
@@ -15,6 +18,8 @@
   <exec_depend>mavros_msgs</exec_depend><exec_depend>robot_localization</exec_depend>
   <exec_depend>cc_msgs</exec_depend>
   <exec_depend>python3-yaml</exec_depend>
+  <exec_depend>python3-numpy</exec_depend>
+  <exec_depend>python3-scipy</exec_depend>
   <exec_depend>rcl_interfaces</exec_depend>
   <exec_depend>action_msgs</exec_depend>
   <exec_depend>lifecycle_msgs</exec_depend>

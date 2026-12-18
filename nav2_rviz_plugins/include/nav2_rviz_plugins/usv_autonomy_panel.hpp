@@ -54,9 +54,13 @@ private:
   void render();
   bool fresh() const;
   void addWaypoint(double x, double y, double yaw, double speed);
+  void setVesselPose();
+  void setBerthingPosition();
+  void startBerthing(const geometry_msgs::msg::PoseStamped & pose);
   void collect(const geometry_msgs::msg::PoseStamped & pose);
   void publishRoutePreview(bool clear = false);
-  void manage(const std::string & command, const std::string & mode = "");
+  void manage(const std::string & command, const std::string & mode = "",
+    const geometry_msgs::msg::PoseStamped * berthing_target = nullptr);
   void resetSafety();
   void test(size_t index, bool value);
   void timeoutPending();
@@ -84,6 +88,7 @@ private:
   QLabel * gate_label_;
   QLabel * maritime_label_;
   QLabel * response_;
+  QLabel * berthing_status_;
   QLabel * frame_label_;
   QLabel * diagnostic_label_;
   QLabel * test_source_label_;
@@ -93,6 +98,8 @@ private:
   std::vector<QPushButton *> management_buttons_;
   std::array<QPushButton *, 8> test_buttons_{};
   QPushButton * reset_button_;
+  QPushButton * vessel_pose_button_;
+  QPushButton * berthing_position_button_;
 
   QString namespace_{"usv_1"};
   QString frame_{"map"};
@@ -117,6 +124,7 @@ private:
   rclcpp::Subscription<usv_interfaces::msg::GateState>::SharedPtr gate_sub_;
   rclcpp::Subscription<usv_interfaces::msg::MaritimeRuleDecision>::SharedPtr maritime_sub_;
   rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr goal_sub_;
+  rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr berthing_goal_sub_;
   rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr route_preview_pub_;
   std::chrono::steady_clock::time_point route_preview_sent_;
   std::shared_future<Manage::Response::SharedPtr> management_future_;

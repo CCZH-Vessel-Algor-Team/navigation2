@@ -113,7 +113,8 @@ def test_unavailable_mode_does_not_destroy_active_context(lifecycle):
     c, _, _ = lifecycle
     begin(c)
     old, epoch = c.execution, c.epoch
-    assert c.manage('switch', 'dock', {'mode': 'DOCK'}, 'dock')[1] == 501
+    goal = dict(frame='map', position=[10., 0., 0.], orientation=[0., 0., 0., 1.])
+    assert c.manage('switch', 'dock', {'mode': 'DOCK', 'goals': [goal]}, 'dock')[1] == 501
     assert c.execution == old and c.epoch == epoch and c.permitted
 
 
